@@ -1,0 +1,150 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil de usuario autenticado (docente o estudiante).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["teacher", "student"] },
+        "institution": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role", "createdAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Referencia de inscripción de un estudiante a un salón.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "joinedAt"]
+    },
+    "CourseCode": {
+      "title": "CourseCode",
+      "description": "Índice directo de código de invitación de 6 caracteres hacia un salón.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "name": { "type": "string" },
+        "section": { "type": "string" },
+        "institution": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "teacherId", "name", "section", "institution", "createdAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Salón o curso escolar creado por un docente.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "section": { "type": "string" },
+        "institution": { "type": "string" },
+        "joinCode": { "type": "string" },
+        "gradeScale": { "type": "string", "enum": ["0-20", "0-100"] },
+        "passingGrade": { "type": "number" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "section", "institution", "joinCode", "gradeScale", "passingGrade", "teacherId", "createdAt"]
+    },
+    "CourseMember": {
+      "title": "CourseMember",
+      "description": "Estudiante inscrito en el salón (con cuenta propia o agregado manualmente).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "studentIdCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active", "joinedAt"]
+    },
+    "AttendanceDoc": {
+      "title": "AttendanceDoc",
+      "description": "Asistencia diaria del salón indexada por fecha local YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "records": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["records", "updatedAt"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Actividad o tarea asignada en el salón.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "maxScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "description", "dueDate", "maxScore", "status", "createdAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Entrega de fotos de cuaderno por estudiante para una actividad.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "comment": { "type": "string" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["submitted", "graded"] },
+        "originalImageUrls": { "type": "array", "items": { "type": "string" } },
+        "correctedImageUrls": { "type": "array", "items": { "type": "string" } },
+        "originalBytes": { "type": "number" },
+        "compressedBytes": { "type": "number" },
+        "grade": { "type": "number" },
+        "teacherFeedback": { "type": "string" },
+        "gradedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "memberName", "comment", "submittedAt", "status", "originalImageUrls", "correctedImageUrls"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil privado del usuario (docente o estudiante)."
+    },
+    "/users/{uid}/enrollments/{courseId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Salones en los que está inscrito el estudiante."
+    },
+    "/courseCodes/{joinCode}": {
+      "schema": { "$ref": "#/entities/CourseCode" },
+      "description": "Búsqueda puntual por código de invitación."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Salones creados por docentes."
+    },
+    "/courses/{courseId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/CourseMember" },
+      "description": "Estudiantes inscritos o agregados manualmente."
+    },
+    "/courses/{courseId}/attendance/{dateKey}": {
+      "schema": { "$ref": "#/entities/AttendanceDoc" },
+      "description": "Registro de asistencia diaria (YYYY-MM-DD local)."
+    },
+    "/courses/{courseId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "Actividades creadas dentro del salón."
+    },
+    "/courses/{courseId}/activities/{activityId}/submissions/{studentUid}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Entregas de cuaderno y correcciones del docente."
+    }
+  }
+}

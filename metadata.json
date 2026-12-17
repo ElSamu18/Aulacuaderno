@@ -1,0 +1,6 @@
+{
+  "name": "AulaCuaderno",
+  "description": "Plataforma ligera para gestionar asistencia, actividades y corrección visual de fotos de cuadernos escolares.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}

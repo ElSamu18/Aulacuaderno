@@ -1,0 +1,252 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function courseDoc(courseId) {
+      return get(/databases/$(database)/documents/courses/$(courseId));
+    }
+
+    function isCourseTeacher(courseId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/courses/$(courseId))
+        && courseDoc(courseId).data.teacherId == request.auth.uid;
+    }
+
+    function isCourseMember(courseId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/courses/$(courseId)/members/$(request.auth.uid));
+    }
+
+    function isValidUserPayload(data) {
+      return data.keys().hasAll(['name', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'role', 'institution', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['teacher', 'student']
+        && (!('institution' in data) || (data.institution is string && data.institution.size() <= 160))
+        && data.createdAt is string;
+    }
+
+    function isValidCoursePayload(data) {
+      return data.keys().hasAll([
+          'name', 'section', 'institution', 'joinCode',
+          'gradeScale', 'passingGrade', 'teacherId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'section', 'institution', 'joinCode',
+          'gradeScale', 'passingGrade', 'teacherId', 'teacherName', 'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.section is string && data.section.size() <= 60
+        && data.institution is string && data.institution.size() <= 160
+        && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12
+        && data.gradeScale in ['0-20', '0-100']
+        && data.passingGrade is number && data.passingGrade >= 1 && data.passingGrade <= 100
+        && data.teacherId is string
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && data.createdAt is string;
+    }
+
+    // Perfiles de usuario (sin listado global para proteger privacidad)
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidUserPayload(request.resource.data);
+      allow update: if isOwner(uid)
+        && isValidUserPayload(request.resource.data)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+
+      // Inscripciones propias del estudiante
+      match /enrollments/{courseId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && isValidId(courseId)
+          && request.resource.data.keys().hasAll(['courseId', 'joinedAt'])
+          && request.resource.data.keys().hasOnly(['courseId', 'joinedAt'])
+          && request.resource.data.courseId == courseId
+          && request.resource.data.joinedAt is string
+          && exists(/databases/$(database)/documents/courses/$(courseId));
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Códigos cortos de invitación (solo get puntual; prohibido listar códigos)
+    match /courseCodes/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.teacherId == request.auth.uid
+        && request.resource.data.keys().hasAll(['courseId', 'teacherId', 'name', 'section', 'institution', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['courseId', 'teacherId', 'name', 'section', 'institution', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.section is string
+        && request.resource.data.institution is string
+        && request.resource.data.createdAt is string
+        && existsAfter(/databases/$(database)/documents/courses/$(request.resource.data.courseId));
+      allow update: if isSignedIn()
+        && resource.data.teacherId == request.auth.uid
+        && request.resource.data.teacherId == resource.data.teacherId
+        && request.resource.data.courseId == resource.data.courseId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'section', 'institution']);
+      allow delete: if isSignedIn() && resource.data.teacherId == request.auth.uid;
+    }
+
+    // Salones / Cursos
+    match /courses/{courseId} {
+      allow list: if isSignedIn() && resource.data.teacherId == request.auth.uid;
+      allow get: if isSignedIn()
+        && (resource.data.teacherId == request.auth.uid || isCourseMember(courseId));
+      allow create: if isSignedIn()
+        && isValidId(courseId)
+        && isValidCoursePayload(request.resource.data)
+        && request.resource.data.teacherId == request.auth.uid;
+      allow update: if isCourseTeacher(courseId)
+        && isValidCoursePayload(request.resource.data)
+        && request.resource.data.teacherId == resource.data.teacherId
+        && request.resource.data.joinCode == resource.data.joinCode
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isCourseTeacher(courseId);
+
+      // Estudiantes del salón (con cuenta o agregados manualmente por el docente)
+      match /members/{memberId} {
+        allow get: if isCourseTeacher(courseId)
+          || (isSignedIn() && (memberId == request.auth.uid || resource.data.studentUid == request.auth.uid));
+        allow list: if isCourseTeacher(courseId);
+        allow create: if (
+            isCourseTeacher(courseId)
+            && request.resource.data.keys().hasAll(['name', 'active', 'joinedAt'])
+            && request.resource.data.keys().hasOnly(['name', 'studentUid', 'studentIdCode', 'active', 'joinedAt'])
+            && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 120
+            && request.resource.data.active is bool
+          ) || (
+            isOwner(memberId)
+            && exists(/databases/$(database)/documents/courses/$(courseId))
+            && request.resource.data.keys().hasAll(['name', 'studentUid', 'active', 'joinedAt'])
+            && request.resource.data.keys().hasOnly(['name', 'studentUid', 'active', 'joinedAt'])
+            && request.resource.data.studentUid == request.auth.uid
+            && request.resource.data.active == true
+            && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 120
+          );
+        allow update: if isCourseTeacher(courseId)
+          || (
+            isOwner(memberId)
+            && request.resource.data.studentUid == request.auth.uid
+            && request.resource.data.active == resource.data.active
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'joinedAt'])
+          );
+        allow delete: if isCourseTeacher(courseId);
+      }
+
+      // Asistencia diaria (solo docente escribe; miembros del salón solo leen)
+      match /attendance/{dateKey} {
+        allow read: if isCourseTeacher(courseId) || isCourseMember(courseId);
+        allow create, update: if isCourseTeacher(courseId)
+          && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.records is map
+          && request.resource.data.updatedAt is string;
+        allow delete: if isCourseTeacher(courseId);
+      }
+
+      // Actividades del salón
+      match /activities/{activityId} {
+        allow read: if isCourseTeacher(courseId) || isCourseMember(courseId);
+        allow create, update: if isCourseTeacher(courseId)
+          && request.resource.data.keys().hasAll(['title', 'subject', 'description', 'dueDate', 'maxScore', 'status', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['title', 'subject', 'description', 'dueDate', 'maxScore', 'status', 'createdAt'])
+          && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
+          && request.resource.data.subject is string && request.resource.data.subject.size() <= 100
+          && request.resource.data.description is string && request.resource.data.description.size() <= 2000
+          && request.resource.data.dueDate is string
+          && request.resource.data.maxScore is number && request.resource.data.maxScore > 0 && request.resource.data.maxScore <= 100
+          && request.resource.data.status in ['open', 'closed']
+          && request.resource.data.createdAt is string;
+        allow delete: if isCourseTeacher(courseId);
+
+        // Entregas por estudiante
+        match /submissions/{studentUid} {
+          allow get: if isCourseTeacher(courseId) || isOwner(studentUid);
+          allow list: if isCourseTeacher(courseId);
+
+          // Solo el estudiante inscrito puede crear su entrega si la actividad está abierta y sin nota
+          allow create: if isOwner(studentUid)
+            && isCourseMember(courseId)
+            && get(/databases/$(database)/documents/courses/$(courseId)/activities/$(activityId)).data.status == 'open'
+            && request.resource.data.keys().hasAll([
+              'studentUid', 'memberName', 'comment', 'submittedAt',
+              'status', 'originalImageUrls', 'correctedImageUrls'
+            ])
+            && request.resource.data.keys().hasOnly([
+              'studentUid', 'memberName', 'comment', 'submittedAt',
+              'status', 'originalImageUrls', 'correctedImageUrls',
+              'originalBytes', 'compressedBytes'
+            ])
+            && request.resource.data.studentUid == request.auth.uid
+            && request.resource.data.status == 'submitted'
+            && request.resource.data.originalImageUrls is list
+            && request.resource.data.originalImageUrls.size() >= 1
+            && request.resource.data.originalImageUrls.size() <= 3
+            && request.resource.data.correctedImageUrls is list
+            && request.resource.data.correctedImageUrls.size() == 0;
+
+          // Estudiante puede reemplazar su entrega solo mientras no haya sido calificada y siga abierta;
+          // Docente solo actualiza calificación, feedback y páginas corregidas
+          allow update: if (
+              isOwner(studentUid)
+              && resource.data.status == 'submitted'
+              && get(/databases/$(database)/documents/courses/$(courseId)/activities/$(activityId)).data.status == 'open'
+              && request.resource.data.keys().hasOnly([
+                'studentUid', 'memberName', 'comment', 'submittedAt',
+                'status', 'originalImageUrls', 'correctedImageUrls',
+                'originalBytes', 'compressedBytes'
+              ])
+              && request.resource.data.studentUid == request.auth.uid
+              && request.resource.data.status == 'submitted'
+              && request.resource.data.originalImageUrls is list
+              && request.resource.data.originalImageUrls.size() >= 1
+              && request.resource.data.originalImageUrls.size() <= 3
+              && request.resource.data.correctedImageUrls is list
+              && request.resource.data.correctedImageUrls.size() == 0
+            ) || (
+              isCourseTeacher(courseId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'correctedImageUrls', 'grade', 'teacherFeedback', 'gradedAt'
+              ])
+              && request.resource.data.status == 'graded'
+              && request.resource.data.correctedImageUrls is list
+              && request.resource.data.grade is number
+              && request.resource.data.grade >= 0
+              && request.resource.data.grade <= get(/databases/$(database)/documents/courses/$(courseId)/activities/$(activityId)).data.maxScore
+              && request.resource.data.teacherFeedback is string
+              && request.resource.data.gradedAt is string
+            );
+
+          allow delete: if isCourseTeacher(courseId)
+            || (
+              isOwner(studentUid)
+              && resource.data.status == 'submitted'
+              && get(/databases/$(database)/documents/courses/$(courseId)/activities/$(activityId)).data.status == 'open'
+            );
+        }
+      }
+    }
+
+    // Denegación por defecto
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
