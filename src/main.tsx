@@ -3,16 +3,57 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-interface ErrorFallbackProps {
+interface ErrorDetails {
+  name: string;
   message: string;
+  stackPreview: string;
 }
 
-function ErrorFallbackCard({ message }: ErrorFallbackProps) {
+function formatStackLines(raw?: string | null, maxLines = 8): string {
+  if (!raw) return '';
+  return raw
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .slice(0, maxLines)
+    .join('\n');
+}
+
+function extractErrorDetails(
+  error: unknown,
+  fallbackName: string,
+  fallbackMessage: string,
+  extraStack?: string | null
+): ErrorDetails {
+  let name = fallbackName;
+  let message = fallbackMessage;
+  let stack = '';
+
+  if (error instanceof Error) {
+    name = error.name || fallbackName;
+    message = error.message || fallbackMessage;
+    stack = formatStackLines(error.stack, 6);
+  } else if (typeof error === 'string' && error.trim()) {
+    message = error;
+  } else if (error && typeof error === 'object') {
+    const obj = error as Record<string, unknown>;
+    if (typeof obj.name === 'string' && obj.name) name = obj.name;
+    if (typeof obj.message === 'string' && obj.message) message = obj.message;
+    if (typeof obj.stack === 'string') stack = formatStackLines(obj.stack, 6);
+  }
+
+  const componentPreview = formatStackLines(extraStack, 6);
+  const stackPreview = [stack, componentPreview].filter(Boolean).join('\n\n');
+
+  return { name, message, stackPreview };
+}
+
+function ErrorFallbackCard({ details }: { details: ErrorDetails }) {
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
       <div
         role="alert"
-        className="max-w-md w-full bg-white border border-red-200 rounded-2xl p-6 space-y-4 shadow-xs"
+        className="max-w-lg w-full bg-white border border-red-200 rounded-2xl p-6 space-y-4 shadow-xs"
       >
         <div className="flex items-center gap-2.5">
           <img
@@ -27,8 +68,15 @@ function ErrorFallbackCard({ message }: ErrorFallbackProps) {
         <p className="text-xs text-slate-600">
           La aplicación encontró un problema técnico y no pudo continuar con normalidad.
         </p>
-        <div className="bg-red-50 border border-red-200 rounded-xl p-3 font-mono text-xs text-red-900 break-words">
-          {message || 'Error desconocido en el navegador.'}
+        <div className="bg-red-50 border border-red-200 rounded-xl p-3 space-y-2 text-red-900">
+          <p className="font-mono text-xs font-bold break-words">
+            {details.name}: {details.message || 'Error desconocido en el navegador.'}
+          </p>
+          {details.stackPreview && (
+            <pre className="font-mono text-[11px] leading-relaxed text-red-800 whitespace-pre-wrap break-words max-h-48 overflow-auto border-t border-red-200/80 pt-2">
+              {details.stackPreview}
+            </pre>
+          )}
         </div>
         <button
           type="button"
@@ -44,7 +92,7 @@ function ErrorFallbackCard({ message }: ErrorFallbackProps) {
 
 interface ErrorBoundaryState {
   hasError: boolean;
-  message: string;
+  details: ErrorDetails | null;
 }
 
 class AppErrorBoundary extends React.Component<
@@ -53,52 +101,67 @@ class AppErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, details: null };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    const message =
-      error instanceof Error
-        ? error.message
-        : typeof error === 'string'
-        ? error
-        : 'Error inesperado al renderizar la interfaz.';
-    return { hasError: true, message };
+    return {
+      hasError: true,
+      details: extractErrorDetails(
+        error,
+        'ReactRenderError',
+        'Error inesperado al renderizar la interfaz.'
+      ),
+    };
   }
 
-  componentDidCatch(error: unknown) {
-    console.error('ErrorBoundary capturó un fallo:', error);
+  componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
+    console.error('ErrorBoundary capturó un fallo:', error, errorInfo);
+    const updated = extractErrorDetails(
+      error,
+      'ReactRenderError',
+      'Error inesperado al renderizar la interfaz.',
+      errorInfo.componentStack
+    );
+    this.setState({ hasError: true, details: updated });
   }
 
   render() {
-    if (this.state.hasError) {
-      return <ErrorFallbackCard message={this.state.message} />;
+    if (this.state.hasError && this.state.details) {
+      return <ErrorFallbackCard details={this.state.details} />;
     }
     return this.props.children;
   }
 }
 
 function GlobalErrorWrapper() {
-  const [fatalMessage, setFatalMessage] = useState<string | null>(null);
+  const [fatalDetails, setFatalDetails] = useState<ErrorDetails | null>(null);
 
   useEffect(() => {
     const handleWindowError = (event: ErrorEvent) => {
-      const msg =
-        event.error instanceof Error
-          ? event.error.message
-          : event.message || 'Error de ejecución en el navegador.';
-      setFatalMessage(msg);
+      if (!event.error && event.message?.includes('ResizeObserver loop')) {
+        return;
+      }
+      const locationInfo =
+        event.filename && event.lineno
+          ? `en ${event.filename}:${event.lineno}:${event.colno || 0}`
+          : '';
+      const details = extractErrorDetails(
+        event.error,
+        'Error',
+        event.message || 'Error de ejecución en el navegador.',
+        locationInfo
+      );
+      setFatalDetails(details);
     };
 
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
-      const reason = event.reason;
-      const msg =
-        reason instanceof Error
-          ? reason.message
-          : typeof reason === 'string'
-          ? reason
-          : 'Promesa rechazada sin manejar.';
-      setFatalMessage(msg);
+      const details = extractErrorDetails(
+        event.reason,
+        'UnhandledRejection',
+        'Promesa rechazada sin manejar.'
+      );
+      setFatalDetails(details);
     };
 
     window.addEventListener('error', handleWindowError);
@@ -110,8 +173,8 @@ function GlobalErrorWrapper() {
     };
   }, []);
 
-  if (fatalMessage !== null) {
-    return <ErrorFallbackCard message={fatalMessage} />;
+  if (fatalDetails !== null) {
+    return <ErrorFallbackCard details={fatalDetails} />;
   }
 
   return (

@@ -127,7 +127,7 @@ export function subscribeTeacherCourses(
         id: d.id,
         ...(d.data() as Omit<Course, 'id'>),
       }));
-      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       onData(list);
     },
     (err) => {
@@ -340,7 +340,7 @@ export function subscribeCourseMembers(
         id: d.id,
         ...(d.data() as Omit<CourseMember, 'id'>),
       }));
-      list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
       onData(list);
     },
     (err) => {
@@ -466,7 +466,7 @@ export function subscribeCourseActivities(
         id: d.id,
         ...(d.data() as Omit<Activity, 'id'>),
       }));
-      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       onData(list);
     },
     (err) => {

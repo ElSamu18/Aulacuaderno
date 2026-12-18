@@ -259,14 +259,20 @@ export default function App() {
     }
 
     const unsubs = enrolledCourseIds.map((cid) =>
-      subscribeCourseDoc(cid, (course) => {
-        setStudentCoursesMap((prev) => {
-          const next = { ...prev };
-          if (course) next[cid] = course;
-          else delete next[cid];
-          return next;
-        });
-      })
+      subscribeCourseDoc(
+        cid,
+        (course) => {
+          setStudentCoursesMap((prev) => {
+            const next = { ...prev };
+            if (course) next[cid] = course;
+            else delete next[cid];
+            return next;
+          });
+        },
+        (err) => {
+          notify('error', `Error cargando salón: ${err.message}`);
+        }
+      )
     );
 
     return () => {

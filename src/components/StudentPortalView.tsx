@@ -115,12 +115,24 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       return;
     }
 
-    const unsubActs = subscribeCourseActivities(activeCourse.id, (list) => {
-      setActivities(list);
-    });
-    const unsubAtt = subscribeCourseAttendance(activeCourse.id, (docs) => {
-      setAttendanceDocs(docs);
-    });
+    const unsubActs = subscribeCourseActivities(
+      activeCourse.id,
+      (list) => {
+        setActivities(list);
+      },
+      (err) => {
+        onNotify('error', `Error cargando actividades: ${err.message}`);
+      }
+    );
+    const unsubAtt = subscribeCourseAttendance(
+      activeCourse.id,
+      (docs) => {
+        setAttendanceDocs(docs);
+      },
+      (err) => {
+        onNotify('error', `Error cargando asistencia: ${err.message}`);
+      }
+    );
 
     return () => {
       unsubActs();
@@ -151,6 +163,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             }
             return next;
           });
+        },
+        (err) => {
+          onNotify('error', `Error cargando entrega: ${err.message}`);
         }
       )
     );
@@ -159,6 +174,47 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       unsubs.forEach((fn) => fn());
     };
   }, [activeCourse?.id, profile.uid, activityIdsKey]);
+
+  const allSubmissions = useMemo(
+    () => Object.values(submissionsByAct),
+    [submissionsByAct]
+  );
+
+  const studentAvg = useMemo(() => {
+    if (!activeCourse) return null;
+    return calculateStudentAverage(
+      { id: profile.uid, studentUid: profile.uid },
+      activities,
+      allSubmissions,
+      activeCourse.gradeScale
+    );
+  }, [profile.uid, activities, allSubmissions, activeCourse]);
+
+  const attendancePct = useMemo(
+    () => calculateAttendancePercentage(profile.uid, attendanceDocs),
+    [profile.uid, attendanceDocs]
+  );
+
+  const { pendingList, reviewList, gradedList } = useMemo(() => {
+    const pendingList: Activity[] = [];
+    const reviewList: Array<{ activity: Activity; submission: Submission }> = [];
+    const gradedList: Array<{ activity: Activity; submission: Submission }> = [];
+
+    const sorted = [...activities].sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    for (const act of sorted) {
+      const sub = submissionsByAct[act.id];
+      if (!sub) {
+        if (act.status === 'open') pendingList.push(act);
+      } else if (sub.status === 'submitted') {
+        reviewList.push({ activity: act, submission: sub });
+      } else {
+        gradedList.push({ activity: act, submission: sub });
+      }
+    }
+    return { pendingList, reviewList, gradedList };
+  }, [activities, submissionsByAct]);
 
   const handleJoinCourse = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,45 +292,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     );
   }
 
-  const allSubmissions = Object.values(submissionsByAct);
   const scaleMax = getScaleMax(activeCourse.gradeScale);
-
-  const studentAvg = useMemo(
-    () =>
-      calculateStudentAverage(
-        { id: profile.uid, studentUid: profile.uid },
-        activities,
-        allSubmissions,
-        activeCourse.gradeScale
-      ),
-    [profile.uid, activities, allSubmissions, activeCourse.gradeScale]
-  );
-
-  const attendancePct = useMemo(
-    () => calculateAttendancePercentage(profile.uid, attendanceDocs),
-    [profile.uid, attendanceDocs]
-  );
-
-  const { pendingList, reviewList, gradedList } = useMemo(() => {
-    const pendingList: Activity[] = [];
-    const reviewList: Array<{ activity: Activity; submission: Submission }> = [];
-    const gradedList: Array<{ activity: Activity; submission: Submission }> = [];
-
-    const sorted = [...activities].sort((a, b) =>
-      b.createdAt.localeCompare(a.createdAt)
-    );
-    for (const act of sorted) {
-      const sub = submissionsByAct[act.id];
-      if (!sub) {
-        if (act.status === 'open') pendingList.push(act);
-      } else if (sub.status === 'submitted') {
-        reviewList.push({ activity: act, submission: sub });
-      } else {
-        gradedList.push({ activity: act, submission: sub });
-      }
-    }
-    return { pendingList, reviewList, gradedList };
-  }, [activities, submissionsByAct]);
 
   const clearDraftUrls = (pages: DraftUploadPage[]) => {
     pages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
