@@ -12,29 +12,69 @@ const rawSupabasePublishableKey =
     ? (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)
     : undefined;
 
+const supabaseUrl = typeof rawSupabaseUrl === 'string' ? rawSupabaseUrl.trim() : '';
+const supabasePublishableKey =
+  typeof rawSupabasePublishableKey === 'string'
+    ? rawSupabasePublishableKey.trim()
+    : '';
+
 const SUPABASE_ENV_SPEC = [
   {
     key: 'VITE_SUPABASE_URL',
-    value: rawSupabaseUrl,
+    value: supabaseUrl,
   },
   {
     key: 'VITE_SUPABASE_PUBLISHABLE_KEY',
-    value: rawSupabasePublishableKey,
+    value: supabasePublishableKey,
   },
 ] as const;
 
 export const missingSupabaseEnvVars: string[] = SUPABASE_ENV_SPEC.filter(
-  ({ value }) => !value || value.trim() === '' || value.startsWith('MY_')
+  ({ value }) => !value || value.startsWith('MY_')
 ).map(({ key }) => key);
 
-export const isSupabaseConfigured = missingSupabaseEnvVars.length === 0;
+export function validateSupabaseUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return 'VITE_SUPABASE_URL debe empezar por https:// o http:// (por ejemplo, https://tu-proyecto.supabase.co).';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname) {
+      return 'VITE_SUPABASE_URL no contiene un dominio válido.';
+    }
+    return null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return `VITE_SUPABASE_URL tiene formato inválido: ${msg}`;
+  }
+}
 
-const supabaseUrl = (rawSupabaseUrl || '').trim();
-const supabasePublishableKey = (rawSupabasePublishableKey || '').trim();
+let supabaseClient: SupabaseClient | null = null;
+let supabaseInitError: string | null = null;
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabasePublishableKey)
-  : null;
+if (missingSupabaseEnvVars.length === 0) {
+  const urlValidationError = validateSupabaseUrl(supabaseUrl);
+  if (urlValidationError) {
+    supabaseInitError = urlValidationError;
+  } else {
+    try {
+      supabaseClient = createClient(supabaseUrl, supabasePublishableKey);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      supabaseInitError = `VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY: ${msg}`;
+      supabaseClient = null;
+    }
+  }
+}
+
+export const supabase: SupabaseClient | null = supabaseClient;
+export { supabaseInitError };
+
+export const isSupabaseConfigured =
+  missingSupabaseEnvVars.length === 0 &&
+  supabaseInitError === null &&
+  supabase !== null;
 
 export interface BatchUploadProgress {
   overallPercent: number;

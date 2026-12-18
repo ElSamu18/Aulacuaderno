@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  firebaseInitError,
   isFirebaseConfigured,
   missingFirebaseEnvVars,
   testFirestoreConnection,
@@ -19,6 +20,7 @@ import {
 import {
   isSupabaseConfigured,
   missingSupabaseEnvVars,
+  supabaseInitError,
 } from './services/supabaseStorageService';
 import {
   addManualMember,
@@ -390,6 +392,8 @@ export default function App() {
       <FirebaseConfigNotice
         missingFirebaseVars={missingFirebaseEnvVars}
         missingSupabaseVars={missingSupabaseEnvVars}
+        firebaseInitError={firebaseInitError}
+        supabaseInitError={supabaseInitError}
       />
     );
   }

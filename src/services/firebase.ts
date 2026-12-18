@@ -7,55 +7,72 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 
+function readTrimmedEnv(raw: string | undefined): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+const apiKey = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_API_KEY as string | undefined
+);
+const authDomain = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
+);
+const projectId = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined
+);
+const messagingSenderId = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined
+);
+const appId = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_APP_ID as string | undefined
+);
+const storageBucket = readTrimmedEnv(
+  import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined
+);
+
 const ENV_SPEC = [
-  {
-    key: 'VITE_FIREBASE_API_KEY',
-    value: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
-  },
-  {
-    key: 'VITE_FIREBASE_AUTH_DOMAIN',
-    value: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined,
-  },
-  {
-    key: 'VITE_FIREBASE_PROJECT_ID',
-    value: import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined,
-  },
-  {
-    key: 'VITE_FIREBASE_MESSAGING_SENDER_ID',
-    value: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined,
-  },
-  {
-    key: 'VITE_FIREBASE_APP_ID',
-    value: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
-  },
+  { key: 'VITE_FIREBASE_API_KEY', value: apiKey },
+  { key: 'VITE_FIREBASE_AUTH_DOMAIN', value: authDomain },
+  { key: 'VITE_FIREBASE_PROJECT_ID', value: projectId },
+  { key: 'VITE_FIREBASE_MESSAGING_SENDER_ID', value: messagingSenderId },
+  { key: 'VITE_FIREBASE_APP_ID', value: appId },
 ] as const;
 
 export const missingFirebaseEnvVars: string[] = ENV_SPEC.filter(
-  ({ value }) => !value || value.trim() === '' || value.startsWith('MY_')
+  ({ value }) => !value || value.startsWith('MY_')
 ).map(({ key }) => key);
-
-export const isFirebaseConfigured = missingFirebaseEnvVars.length === 0;
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+let firebaseInitError: string | null = null;
 
-if (isFirebaseConfigured) {
-  const storageBucket = import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as
-    | string
-    | undefined;
-
-  app = initializeApp({
-    apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-    authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-    projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-    ...(storageBucket ? { storageBucket } : {}),
-    messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-    appId: import.meta.env.VITE_FIREBASE_APP_ID,
-  });
-  auth = getAuth(app);
-  db = getFirestore(app);
+if (missingFirebaseEnvVars.length === 0) {
+  try {
+    app = initializeApp({
+      apiKey,
+      authDomain,
+      projectId,
+      ...(storageBucket ? { storageBucket } : {}),
+      messagingSenderId,
+      appId,
+    });
+    auth = getAuth(app);
+    db = getFirestore(app);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    firebaseInitError = `Variables VITE_FIREBASE_* inválidas al inicializar Firebase: ${msg}`;
+    app = null;
+    auth = null;
+    db = null;
+  }
 }
+
+export const isFirebaseConfigured =
+  missingFirebaseEnvVars.length === 0 &&
+  firebaseInitError === null &&
+  auth !== null &&
+  db !== null;
 
 export async function testFirestoreConnection(): Promise<boolean> {
   if (!db) return false;
@@ -73,4 +90,4 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
-export { app, auth, db };
+export { app, auth, db, firebaseInitError };

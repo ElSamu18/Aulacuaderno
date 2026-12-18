@@ -21,6 +21,7 @@ import {
   buildOriginalPagePath,
   buildCorrectedPagePath,
   appendCacheBuster,
+  validateSupabaseUrl,
 } from '../services/supabaseStorageService';
 import type { Activity, AttendanceDoc, CourseMember, Submission } from '../types';
 
@@ -213,3 +214,17 @@ test('rutas deterministas y cache-buster ?v= para Supabase Storage', () => {
     'https://xyz.supabase.co/storage/v1/object/public/cuadernos/courses/curso1/activities/act2/uid3/original_1.jpg?v=1734450000000'
   );
 });
+
+test('validateSupabaseUrl exige http:// o https:// y tolera espacios antes del trim', () => {
+  assert.equal(validateSupabaseUrl('https://xyz.supabase.co'), null);
+  assert.equal(validateSupabaseUrl('  http://localhost:54321  '), null);
+  assert.match(
+    validateSupabaseUrl('xyz.supabase.co') || '',
+    /VITE_SUPABASE_URL/
+  );
+  assert.match(
+    validateSupabaseUrl('ftp://xyz.supabase.co') || '',
+    /VITE_SUPABASE_URL/
+  );
+});
+

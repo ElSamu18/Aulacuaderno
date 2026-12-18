@@ -1,16 +1,21 @@
 import React from 'react';
-import { AlertCircle, KeyRound, ShieldCheck } from 'lucide-react';
+import { AlertCircle, AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
 
 interface FirebaseConfigNoticeProps {
   missingFirebaseVars: string[];
   missingSupabaseVars: string[];
+  firebaseInitError?: string | null;
+  supabaseInitError?: string | null;
 }
 
 export const FirebaseConfigNotice: React.FC<FirebaseConfigNoticeProps> = ({
   missingFirebaseVars,
   missingSupabaseVars,
+  firebaseInitError,
+  supabaseInitError,
 }) => {
   const allMissing = [...missingFirebaseVars, ...missingSupabaseVars];
+  const hasInitErrors = Boolean(firebaseInitError || supabaseInitError);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
@@ -25,7 +30,9 @@ export const FirebaseConfigNotice: React.FC<FirebaseConfigNoticeProps> = ({
             <span>AulaCuaderno</span>
           </div>
           <h1 className="text-2xl font-display font-bold text-[#131C2E]">
-            Configuración pendiente de servicios
+            {hasInitErrors && allMissing.length === 0
+              ? 'Error al inicializar los servicios'
+              : 'Configuración pendiente de servicios'}
           </h1>
           <p className="text-sm text-slate-600">
             Para conectar la aplicación con Firebase (Authentication + Firestore) y
@@ -33,7 +40,7 @@ export const FirebaseConfigNotice: React.FC<FirebaseConfigNoticeProps> = ({
             <code className="font-mono text-xs bg-slate-200/70 px-1.5 py-0.5 rounded">
               cuadernos
             </code>
-            ), agrega las variables faltantes en tu archivo{' '}
+            ), verifica las variables en tu archivo{' '}
             <code className="font-mono text-xs bg-slate-200/70 px-1.5 py-0.5 rounded">
               .env
             </code>{' '}
@@ -42,18 +49,43 @@ export const FirebaseConfigNotice: React.FC<FirebaseConfigNoticeProps> = ({
         </div>
 
         <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-display font-bold text-[#131C2E]">
-                Variables de entorno faltantes ({allMissing.length})
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Obtén los valores de Firebase en Firebase Console y los de Supabase
-                en Project Settings → API Keys (clave pública / publishable).
-              </p>
+          {hasInitErrors && (
+            <div
+              className="bg-red-50 border border-red-200 rounded-xl p-4 space-y-2"
+              role="alert"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs text-red-900">
+                  <p className="font-display font-bold text-sm">
+                    No se pudo iniciar uno de los servicios configurados
+                  </p>
+                  {firebaseInitError && (
+                    <p className="break-words">{firebaseInitError}</p>
+                  )}
+                  {supabaseInitError && (
+                    <p className="break-words">{supabaseInitError}</p>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
+
+          {allMissing.length > 0 && (
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-display font-bold text-[#131C2E]">
+                  Variables de entorno faltantes ({allMissing.length})
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Obtén los valores de Firebase en Firebase Console y los de
+                  Supabase en Project Settings → API Keys (clave pública /
+                  publishable).
+                </p>
+              </div>
+            </div>
+          )}
 
           {missingFirebaseVars.length > 0 && (
             <div className="space-y-1.5">
@@ -103,9 +135,9 @@ export const FirebaseConfigNotice: React.FC<FirebaseConfigNoticeProps> = ({
                 En <strong>Supabase → Storage</strong>, crea el bucket público{' '}
                 <code className="font-mono">cuadernos</code>, configura sus
                 políticas de subida/lectura/borrado y usa solo{' '}
-                <code className="font-mono">VITE_SUPABASE_URL</code> y{' '}
-                <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code>{' '}
-                (nunca claves secretas en el navegador).
+                <code className="font-mono">VITE_SUPABASE_URL</code> (con{' '}
+                <code className="font-mono">https://</code>) y{' '}
+                <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code>.
               </li>
             </ol>
           </div>
