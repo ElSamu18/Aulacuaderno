@@ -14,6 +14,8 @@ import {
   RefreshCw,
   LogOut,
   AlertCircle,
+  Percent,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Unsubscribe } from 'firebase/firestore';
 import type {
@@ -29,13 +31,16 @@ import {
   formatDateTimeLocalEs,
 } from '../utils/dateUtils';
 import {
+  calculateActivityWeightedContribution,
   calculateAttendancePercentage,
-  calculateStudentAverage,
+  calculateStudentEvaluationSummary,
+  calculateTotalPlannedWeight,
   formatAverageDisplay,
   formatBytes,
   formatCourseScaleLabel,
   formatSubmissionGrade,
   isSubmissionPassing,
+  literalToNumeric,
   resolveCourseGrading,
 } from '../utils/gradingUtils';
 import {
@@ -55,6 +60,7 @@ import {
   uploadOriginalSubmissionPages,
   type BatchUploadProgress,
 } from '../services/supabaseStorageService';
+import { CourseLogo } from './CourseLogo';
 
 interface StudentPortalViewProps {
   profile: UserProfile;
@@ -68,7 +74,7 @@ interface StudentPortalViewProps {
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
-type StudentTab = 'pendientes' | 'revision' | 'corregidas';
+type StudentTab = 'pendientes' | 'revision' | 'corregidas' | 'plan';
 
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   profile,
@@ -231,15 +237,30 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     [submissionsByAct]
   );
 
-  const studentAvg = useMemo(() => {
+  const evaluationSummary = useMemo(() => {
     if (!activeCourse) return null;
-    return calculateStudentAverage(
+    return calculateStudentEvaluationSummary(
       { id: profile.uid, studentUid: profile.uid },
       activities,
       allSubmissions,
       activeCourse
     );
   }, [profile.uid, activities, allSubmissions, activeCourse]);
+
+  const studentAvg = evaluationSummary?.finalScore ?? null;
+
+  const totalPlannedWeight = useMemo(
+    () => calculateTotalPlannedWeight(activities),
+    [activities]
+  );
+
+  const planActivities = useMemo(
+    () =>
+      [...activities].sort((a, b) =>
+        (a.dueDate || a.createdAt).localeCompare(b.dueDate || b.createdAt)
+      ),
+    [activities]
+  );
 
   const attendancePct = useMemo(
     () => calculateAttendancePercentage(profile.uid, attendanceDocs),
@@ -620,6 +641,15 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 ? 'Escala A–E'
                 : `${selectedActivity.maxScore} pts`}
             </span>
+            {typeof selectedActivity.weightPercent === 'number' &&
+              selectedActivity.weightPercent > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono font-semibold text-indigo-700">
+                    Ponderación: {selectedActivity.weightPercent}%
+                  </span>
+                </>
+              )}
           </div>
           <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-900">
             {selectedActivity.title}
@@ -1038,21 +1068,63 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     <div className="space-y-6 max-w-4xl mx-auto">
       {deletedCoursesNotice}
 
+      {courses.length > 1 && (
+        <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+          {courses.map((c) => {
+            const selected = c.id === activeCourse.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onSelectCourse(c.id)}
+                className={`min-w-[200px] max-w-[260px] shrink-0 text-left px-3.5 py-2.5 rounded-2xl border transition-colors flex items-center gap-3 cursor-pointer ${
+                  selected
+                    ? 'bg-indigo-50/70 border-indigo-300 shadow-2xs'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <CourseLogo
+                  src={c.institutionLogoUrl}
+                  alt={c.institution || c.name}
+                  className="w-10 h-10 rounded-xl object-contain border border-slate-200 bg-white p-0.5 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    {c.name}
+                    {c.section ? ` — ${c.section}` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {c.institution || 'Salón'}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Encabezado simple del estudiante + cambio de salón o unirse a otro */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-medium text-indigo-700">
-              {activeCourse.name}
-              {activeCourse.section ? ` — ${activeCourse.section}` : ''} ·{' '}
-              {activeCourse.institution || 'Salón'}
-            </p>
-            <h1 className="text-2xl font-display font-bold text-slate-900 mt-0.5">
-              Hola, {profile.name}
-            </h1>
+          <div className="flex items-center gap-3.5 min-w-0">
+            <CourseLogo
+              src={activeCourse.institutionLogoUrl}
+              alt={activeCourse.institution || activeCourse.name}
+              className="w-14 h-14 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-indigo-700 truncate">
+                {activeCourse.name}
+                {activeCourse.section ? ` — ${activeCourse.section}` : ''} ·{' '}
+                {activeCourse.institution || 'Salón'}
+              </p>
+              <h1 className="text-2xl font-display font-bold text-slate-900 mt-0.5 truncate">
+                Hola, {profile.name}
+              </h1>
+            </div>
           </div>
 
-          <div className="flex items-center gap-6 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
+          <div className="flex flex-wrap items-center gap-5 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
             <div>
               <p className="text-xs text-slate-500">Asistencia reciente</p>
               <p className="text-xl font-display font-bold text-slate-900 tabular-nums">
@@ -1060,14 +1132,40 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               </p>
             </div>
             <div className="h-8 w-px bg-slate-200" />
-            <div>
-              <p className="text-xs text-slate-500">
-                Promedio actual ({scaleLabel})
-              </p>
-              <p className="text-xl font-display font-bold text-indigo-700 tabular-nums">
-                {formatAverageDisplay(studentAvg, activeCourse)}
-              </p>
-            </div>
+            {evaluationSummary?.isWeighted ? (
+              <>
+                <div>
+                  <p className="text-xs text-slate-500">
+                    Nota acumulada ({evaluationSummary.evaluatedWeightPercent}%)
+                  </p>
+                  <p className="text-xl font-display font-bold text-indigo-700 tabular-nums">
+                    {formatAverageDisplay(
+                      evaluationSummary.accumulatedScore,
+                      activeCourse
+                    )}
+                  </p>
+                </div>
+                <div className="h-8 w-px bg-slate-200" />
+                <div>
+                  <p className="text-xs text-slate-500">Proyectada</p>
+                  <p className="text-xl font-display font-bold text-slate-800 tabular-nums">
+                    {formatAverageDisplay(
+                      evaluationSummary.projectedScore,
+                      activeCourse
+                    )}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div>
+                <p className="text-xs text-slate-500">
+                  Promedio actual ({scaleLabel})
+                </p>
+                <p className="text-xl font-display font-bold text-indigo-700 tabular-nums">
+                  {formatAverageDisplay(studentAvg, activeCourse)}
+                </p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1188,6 +1286,18 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         >
           Corregidas ({gradedList.length})
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('plan')}
+          className={`flex-1 sm:flex-initial min-h-[40px] px-4 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+            activeTab === 'plan'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Percent className="w-3.5 h-3.5" />
+          <span>Plan de evaluación</span>
+        </button>
       </div>
 
       {activeTab === 'pendientes' && (
@@ -1218,6 +1328,15 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                         ? 'Escala A–E'
                         : `${act.maxScore} pts`}
                     </span>
+                    {typeof act.weightPercent === 'number' &&
+                      act.weightPercent > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono font-semibold text-indigo-700">
+                            {act.weightPercent}%
+                          </span>
+                        </>
+                      )}
                   </div>
                   <h2 className="text-base font-display font-bold text-slate-900">
                     {act.title}
@@ -1329,6 +1448,15 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                         <span className="font-mono font-bold text-slate-900">
                           Nota {formatSubmissionGrade(sub, act.maxScore, activeCourse)}
                         </span>
+                        {typeof act.weightPercent === 'number' &&
+                          act.weightPercent > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-indigo-700">
+                                {act.weightPercent}%
+                              </span>
+                            </>
+                          )}
                       </div>
                       <h2 className="text-base font-display font-bold text-slate-900 truncate">
                         {act.title}
@@ -1354,6 +1482,186 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             })
           )}
         </div>
+      )}
+
+      {activeTab === 'plan' && (
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-display font-bold text-slate-900">
+                Plan de evaluación del salón
+              </h2>
+              <p className="text-xs text-slate-600">
+                {evaluationSummary?.isWeighted
+                  ? `Escala ${scaleLabel} · Tu nota acumulada se calcula según la ponderación de cada actividad.`
+                  : `Escala ${scaleLabel} · Actualmente se calcula promedio simple entre las actividades corregidas.`}
+              </p>
+            </div>
+            {evaluationSummary?.isWeighted && (
+              <div
+                className={`px-3.5 py-2 rounded-xl border text-xs font-semibold tabular-nums whitespace-nowrap self-start sm:self-center ${
+                  totalPlannedWeight > 100
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : totalPlannedWeight === 100
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                }`}
+              >
+                Total asignado: {totalPlannedWeight}% / 100%
+              </div>
+            )}
+          </div>
+
+          {totalPlannedWeight > 100 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p>
+                El plan supera actualmente el 100% ({totalPlannedWeight}%). El
+                docente puede ajustar los porcentajes en cualquier momento.
+              </p>
+            </div>
+          )}
+
+          {evaluationSummary?.isWeighted && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                <p className="text-xs text-slate-500">
+                  Nota acumulada ({evaluationSummary.evaluatedWeightPercent}% evaluado)
+                </p>
+                <p className="mt-1 text-2xl font-display font-bold text-indigo-700 tabular-nums">
+                  {formatAverageDisplay(
+                    evaluationSummary.accumulatedScore,
+                    activeCourse
+                  )}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                <p className="text-xs text-slate-500">
+                  Nota proyectada (rendimiento sobre lo evaluado)
+                </p>
+                <p className="mt-1 text-2xl font-display font-bold text-slate-900 tabular-nums">
+                  {formatAverageDisplay(
+                    evaluationSummary.projectedScore,
+                    activeCourse
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {planActivities.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-2">
+              <BookOpen className="w-8 h-8 text-slate-300 mx-auto" />
+              <p className="text-sm font-medium text-slate-700">
+                Tu docente aún no ha publicado evaluaciones en este salón.
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
+                    <th className="py-3 px-4">Evaluación</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Fecha límite</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">
+                      Puntaje máx.
+                    </th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">
+                      Ponderación
+                    </th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">
+                      Tu nota
+                    </th>
+                    {evaluationSummary?.isWeighted && (
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        Aporte
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {planActivities.map((act) => {
+                    const sub = submissionsByAct[act.id];
+                    const hasWeight =
+                      typeof act.weightPercent === 'number' &&
+                      act.weightPercent > 0;
+                    const rawScore =
+                      sub && sub.status === 'graded'
+                        ? typeof sub.grade === 'number'
+                          ? sub.grade
+                          : sub.gradeLabel
+                          ? literalToNumeric(sub.gradeLabel)
+                          : null
+                        : null;
+                    const contribution =
+                      rawScore !== null && hasWeight
+                        ? Math.round(
+                            calculateActivityWeightedContribution(
+                              rawScore,
+                              act.maxScore,
+                              act.weightPercent!,
+                              grading.maxScore
+                            ) * 10
+                          ) / 10
+                        : null;
+
+                    return (
+                      <tr
+                        key={act.id}
+                        onClick={() => openActivity(act.id)}
+                        className="hover:bg-slate-50/70 cursor-pointer"
+                      >
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">
+                            {act.title}
+                          </p>
+                          <p className="text-xs text-slate-500">{act.subject}</p>
+                        </td>
+                        <td className="py-3 px-3 text-xs font-mono text-slate-600 whitespace-nowrap">
+                          {formatDateKeyNumeric(act.dueDate)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-xs text-slate-700 whitespace-nowrap">
+                          {grading.gradeType === 'literal'
+                            ? 'A–E'
+                            : `${act.maxScore} pts`}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold whitespace-nowrap">
+                          {hasWeight ? (
+                            <span className="text-indigo-700">
+                              {act.weightPercent}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-normal">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-xs whitespace-nowrap">
+                          {!sub ? (
+                            <span className="text-slate-400">Sin entregar</span>
+                          ) : sub.status === 'submitted' ? (
+                            <span className="text-amber-700 font-medium">
+                              En revisión
+                            </span>
+                          ) : (
+                            <span className="font-bold text-slate-900">
+                              {formatSubmissionGrade(sub, act.maxScore, activeCourse)}
+                            </span>
+                          )}
+                        </td>
+                        {evaluationSummary?.isWeighted && (
+                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-indigo-700 whitespace-nowrap">
+                            {contribution !== null
+                              ? `+${contribution} pts`
+                              : '—'}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
       {/* Modal de confirmación para salirse del salón */}
       {courseToLeave && (

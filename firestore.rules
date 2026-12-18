@@ -45,7 +45,7 @@ service cloud.firestore {
           'gradeScale', 'passingGrade', 'teacherId', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'name', 'section', 'institution', 'joinCode',
+          'name', 'section', 'institution', 'institutionLogoUrl', 'joinCode',
           'gradeScale', 'gradeType', 'minScore', 'maxScore',
           'passingGrade', 'allowDecimals',
           'teacherId', 'teacherName', 'createdAt'
@@ -53,6 +53,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.section is string && data.section.size() <= 60
         && data.institution is string && data.institution.size() <= 160
+        && (!('institutionLogoUrl' in data) || (data.institutionLogoUrl is string && data.institutionLogoUrl.size() <= 500))
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12
         && data.gradeScale is string && data.gradeScale.size() >= 1 && data.gradeScale.size() <= 20
         && (!('gradeType' in data) || data.gradeType in ['numeric', 'literal'])
@@ -173,12 +174,13 @@ service cloud.firestore {
         allow read: if isCourseTeacher(courseId) || isCourseMember(courseId);
         allow create, update: if isCourseTeacher(courseId)
           && request.resource.data.keys().hasAll(['title', 'subject', 'description', 'dueDate', 'maxScore', 'status', 'createdAt'])
-          && request.resource.data.keys().hasOnly(['title', 'subject', 'description', 'dueDate', 'maxScore', 'status', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['title', 'subject', 'description', 'dueDate', 'maxScore', 'weightPercent', 'status', 'createdAt'])
           && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
           && request.resource.data.subject is string && request.resource.data.subject.size() <= 100
           && request.resource.data.description is string && request.resource.data.description.size() <= 2000
           && request.resource.data.dueDate is string
           && request.resource.data.maxScore is number && request.resource.data.maxScore > 0 && request.resource.data.maxScore <= 1000
+          && (!('weightPercent' in request.resource.data) || (request.resource.data.weightPercent is number && request.resource.data.weightPercent >= 0 && request.resource.data.weightPercent <= 100))
           && request.resource.data.status in ['open', 'closed']
           && request.resource.data.createdAt is string;
         allow delete: if isCourseTeacher(courseId);

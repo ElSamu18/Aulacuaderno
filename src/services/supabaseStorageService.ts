@@ -101,6 +101,14 @@ export function buildCorrectedPagePath(
   return `courses/${courseId}/activities/${activityId}/${studentUid}/corrected_${pageNumber}.jpg`;
 }
 
+export function buildCourseLogoPath(
+  courseId: string,
+  timestamp: number = Date.now(),
+  ext: 'webp' | 'png' | 'jpg' = 'webp'
+): string {
+  return `courses/${courseId}/logo/${timestamp}.${ext}`;
+}
+
 export function appendCacheBuster(
   publicUrl: string,
   version: number = Date.now()
@@ -185,6 +193,62 @@ async function uploadJpegToBucket(
   }
 
   return appendCacheBuster(data.publicUrl, Date.now());
+}
+
+/**
+ * Sube el logo de la institución/universidad al bucket público "cuadernos"
+ * bajo courses/{courseId}/logo/{timestamp}.{ext}.
+ */
+export async function uploadCourseLogo(
+  courseId: string,
+  blob: Blob,
+  contentType: 'image/webp' | 'image/png' | 'image/jpeg' = 'image/webp',
+  ext: 'webp' | 'png' | 'jpg' = 'webp'
+): Promise<string> {
+  const client = requireSupabase();
+  const path = buildCourseLogoPath(courseId, Date.now(), ext);
+
+  const { error } = await client.storage
+    .from(CUADERNOS_BUCKET)
+    .upload(path, blob, {
+      contentType,
+      cacheControl: '3600',
+      upsert: true,
+    });
+
+  if (error) {
+    throw new Error(mapSupabaseStorageError(error));
+  }
+
+  const { data } = client.storage.from(CUADERNOS_BUCKET).getPublicUrl(path);
+  if (!data?.publicUrl) {
+    throw new Error(
+      'No se pudo obtener la URL pública del logo en Supabase Storage.'
+    );
+  }
+
+  return data.publicUrl;
+}
+
+export async function removeCourseLogoInSupabase(
+  courseId: string
+): Promise<void> {
+  if (!supabase || !courseId) return;
+  try {
+    const prefix = `courses/${courseId}/logo`;
+    const { data, error } = await supabase.storage
+      .from(CUADERNOS_BUCKET)
+      .list(prefix, { limit: 50 });
+    if (error || !data || data.length === 0) return;
+    const paths = data
+      .filter((item) => Boolean(item.name) && item.id !== null)
+      .map((item) => `${prefix}/${item.name}`);
+    if (paths.length > 0) {
+      await supabase.storage.from(CUADERNOS_BUCKET).remove(paths);
+    }
+  } catch (err) {
+    console.warn('No se pudo limpiar el logo anterior en Storage:', err);
+  }
 }
 
 /**

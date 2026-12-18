@@ -26,10 +26,18 @@ import {
   formatSubmissionGrade,
   formatAverageDisplay,
   isSubmissionPassing,
+  hasWeightedEvaluationPlan,
+  calculateTotalPlannedWeight,
+  calculateActivityWeightedContribution,
+  calculateStudentEvaluationSummary,
+  buildExportFilename,
+  buildGradesExportCsv,
+  buildAttendanceExportCsv,
 } from './gradingUtils';
 import {
   buildOriginalPagePath,
   buildCorrectedPagePath,
+  buildCourseLogoPath,
   appendCacheBuster,
   validateSupabaseUrl,
 } from '../services/supabaseStorageService';
@@ -427,5 +435,288 @@ test('escala literales A–E convierte letras a valores numéricos y calcula pro
     false
   );
 });
+
+test('buildCourseLogoPath genera ruta determinista bajo courses/{courseId}/logo/', () => {
+  assert.equal(
+    buildCourseLogoPath('curso-unellez', 1765987200000, 'webp'),
+    'courses/curso-unellez/logo/1765987200000.webp'
+  );
+  assert.equal(
+    buildCourseLogoPath('curso-unellez', 1765987200001, 'png'),
+    'courses/curso-unellez/logo/1765987200001.png'
+  );
+});
+
+test('plan de evaluación ponderado calcula nota acumulada y proyectada correctamente', () => {
+  const course: Course = {
+    id: 'c1',
+    name: '2',
+    section: 'Sección U',
+    institution: 'Unellez',
+    joinCode: 'ERFPEM',
+    gradeScale: '0-20',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 20,
+    passingGrade: 10,
+    allowDecimals: true,
+    teacherId: 't1',
+    teacherName: 'Prof. García',
+    createdAt: '2026-12-15T10:00:00.000Z',
+  };
+
+  const member: CourseMember = {
+    id: 'st-1',
+    studentUid: 'st-1',
+    name: 'Samuel López',
+    studentIdCode: 'V-30111222',
+    active: true,
+    joinedAt: '2026-12-15T11:00:00.000Z',
+  };
+
+  const weightedActivities: Activity[] = [
+    {
+      id: 'w1',
+      title: 'Parcial 1',
+      subject: 'Cálculo',
+      description: '',
+      dueDate: '2026-12-16',
+      maxScore: 20,
+      weightPercent: 25,
+      status: 'open',
+      createdAt: '2026-12-15T08:00:00.000Z',
+    },
+    {
+      id: 'w2',
+      title: 'Taller 1',
+      subject: 'Cálculo',
+      description: '',
+      dueDate: '2026-12-18',
+      maxScore: 20,
+      weightPercent: 25,
+      status: 'open',
+      createdAt: '2026-12-15T09:00:00.000Z',
+    },
+    {
+      id: 'w3',
+      title: 'Proyecto Final',
+      subject: 'Cálculo',
+      description: '',
+      dueDate: '2026-12-20',
+      maxScore: 20,
+      weightPercent: 50,
+      status: 'open',
+      createdAt: '2026-12-15T10:00:00.000Z',
+    },
+  ];
+
+  assert.equal(hasWeightedEvaluationPlan(weightedActivities), true);
+  assert.equal(calculateTotalPlannedWeight(weightedActivities), 100);
+  // 16/20 * 25% * 20 = 4 puntos
+  assert.equal(
+    calculateActivityWeightedContribution(16, 20, 25, 20),
+    4
+  );
+
+  const partialSubmissions: Submission[] = [
+    {
+      id: 'st-1',
+      activityId: 'w1',
+      studentUid: 'st-1',
+      memberName: 'Samuel López',
+      comment: '',
+      submittedAt: '2026-12-16T12:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/1.jpg'],
+      correctedImageUrls: ['https://example.com/1c.jpg'],
+      grade: 16,
+    },
+    {
+      id: 'st-1',
+      activityId: 'w2',
+      studentUid: 'st-1',
+      memberName: 'Samuel López',
+      comment: '',
+      submittedAt: '2026-12-17T12:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/2.jpg'],
+      correctedImageUrls: ['https://example.com/2c.jpg'],
+      grade: 18,
+    },
+  ];
+
+  const summary = calculateStudentEvaluationSummary(
+    member,
+    weightedActivities,
+    partialSubmissions,
+    course
+  );
+  // (16/20 * 0.25 * 20) + (18/20 * 0.25 * 20) = 4 + 4.5 = 8.5 sobre 50% evaluado
+  // Proyectado = 8.5 / 0.5 = 17.0
+  assert.equal(summary.isWeighted, true);
+  assert.equal(summary.accumulatedScore, 8.5);
+  assert.equal(summary.projectedScore, 17);
+  assert.equal(summary.evaluatedWeightPercent, 50);
+  assert.equal(summary.totalPlannedWeightPercent, 100);
+  assert.equal(summary.finalScore, 8.5);
+});
+
+test('exportación CSV de calificaciones y asistencia incluye BOM UTF-8, nombres de archivo y totales', () => {
+  const course: Course = {
+    id: 'c-exp',
+    name: '2',
+    section: 'Sección U',
+    institution: 'Unellez',
+    joinCode: 'ERFPEM',
+    gradeScale: '0-20',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 20,
+    passingGrade: 10,
+    allowDecimals: true,
+    teacherId: 't1',
+    teacherName: 'Prof. García',
+    createdAt: '2026-12-15T10:00:00.000Z',
+  };
+
+  assert.equal(
+    buildExportFilename('notas', course, '2026-12-17'),
+    'notas_2_Seccion_U_2026-12-17.csv'
+  );
+  assert.equal(
+    buildExportFilename('asistencia', course, '2026-12-17'),
+    'asistencia_2_Seccion_U_2026-12-17.csv'
+  );
+
+  const members: CourseMember[] = [
+    {
+      id: 'st-1',
+      studentUid: 'st-1',
+      name: 'Samuel López',
+      studentIdCode: 'V-30111222',
+      active: true,
+      joinedAt: '2026-12-15T11:00:00.000Z',
+    },
+    {
+      id: 'st-2',
+      studentUid: 'st-2',
+      name: 'María Pérez',
+      active: true,
+      joinedAt: '2026-12-15T11:00:00.000Z',
+    },
+  ];
+
+  const activities: Activity[] = [
+    {
+      id: 'a1',
+      title: 'Parcial 1',
+      subject: 'Física',
+      description: '',
+      dueDate: '2026-12-16',
+      maxScore: 20,
+      weightPercent: 50,
+      status: 'open',
+      createdAt: '2026-12-15T08:00:00.000Z',
+    },
+    {
+      id: 'a2',
+      title: 'Parcial 2',
+      subject: 'Física',
+      description: '',
+      dueDate: '2026-12-17',
+      maxScore: 20,
+      weightPercent: 50,
+      status: 'open',
+      createdAt: '2026-12-15T09:00:00.000Z',
+    },
+  ];
+
+  const submissions: Submission[] = [
+    {
+      id: 'st-1',
+      activityId: 'a1',
+      studentUid: 'st-1',
+      memberName: 'Samuel López',
+      comment: '',
+      submittedAt: '2026-12-16T12:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/1.jpg'],
+      correctedImageUrls: ['https://example.com/1c.jpg'],
+      grade: 16,
+    },
+    {
+      id: 'st-1',
+      activityId: 'a2',
+      studentUid: 'st-1',
+      memberName: 'Samuel López',
+      comment: '',
+      submittedAt: '2026-12-17T12:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/2.jpg'],
+      correctedImageUrls: ['https://example.com/2c.jpg'],
+      grade: 14,
+    },
+  ];
+
+  const gradesExport = buildGradesExportCsv(
+    course,
+    members,
+    activities,
+    submissions,
+    '2026-12-17'
+  );
+  assert.equal(gradesExport.filename, 'notas_2_Seccion_U_2026-12-17.csv');
+  assert.ok(gradesExport.csv.startsWith('\uFEFF'));
+  assert.ok(
+    gradesExport.csv.includes(
+      'Nombre,Correo / ID,Parcial 1 (/20 50%),Parcial 2 (/20 50%),Total acumulado ponderado (/20),Estado'
+    )
+  );
+  assert.ok(
+    gradesExport.csv.includes(
+      'Samuel López,V-30111222,16 / 20,14 / 20,15,Aprobado'
+    )
+  );
+  assert.ok(
+    gradesExport.csv.includes(
+      'María Pérez,st-2,Sin entregar,Sin entregar,-,Sin notas'
+    )
+  );
+
+  const attendanceDocs: AttendanceDoc[] = [
+    {
+      date: '2026-12-16',
+      updatedAt: '',
+      records: {
+        'st-1': { status: 'presente' },
+        'st-2': { status: 'ausente' },
+      },
+    },
+    {
+      date: '2026-12-17',
+      updatedAt: '',
+      records: {
+        'st-1': { status: 'tarde' },
+      },
+    },
+  ];
+
+  const attExport = buildAttendanceExportCsv(
+    course,
+    members,
+    attendanceDocs,
+    '2026-12-17'
+  );
+  assert.equal(attExport.filename, 'asistencia_2_Seccion_U_2026-12-17.csv');
+  assert.ok(attExport.csv.startsWith('\uFEFF'));
+  assert.ok(
+    attExport.csv.includes(
+      'Nombre,16/12/2026,17/12/2026,Total Presentes,Total Ausentes,% de Asistencia'
+    )
+  );
+  assert.ok(attExport.csv.includes('Samuel López,P,T,2,0,100%'));
+  assert.ok(attExport.csv.includes('María Pérez,A,-,0,1,0%'));
+});
+
 
 

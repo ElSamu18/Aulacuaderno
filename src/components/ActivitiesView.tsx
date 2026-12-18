@@ -8,6 +8,8 @@ import {
   Clock,
   AlertCircle,
   BookOpen,
+  AlertTriangle,
+  Percent,
 } from 'lucide-react';
 import type {
   Activity,
@@ -18,6 +20,7 @@ import type {
 } from '../types';
 import { formatDateKeyNumeric, toLocalDateKey } from '../utils/dateUtils';
 import {
+  calculateTotalPlannedWeight,
   formatCourseScaleLabel,
   formatSubmissionGrade,
   normalizeDecimalInput,
@@ -53,6 +56,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
 }) => {
   const grading = resolveCourseGrading(course);
   const scaleLabel = formatCourseScaleLabel(course);
+  const [viewTab, setViewTab] = useState<'actividades' | 'plan'>('actividades');
   const [filterStatus, setFilterStatus] = useState<'todas' | ActivityStatus>(
     'todas'
   );
@@ -63,6 +67,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState(() => toLocalDateKey(new Date()));
   const [maxScore, setMaxScore] = useState(String(grading.maxScore));
+  const [weightPercent, setWeightPercent] = useState('');
   const [status, setStatus] = useState<ActivityStatus>('open');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -78,6 +83,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
       setDescription('');
       setDueDate(toLocalDateKey(new Date()));
       setMaxScore(String(grading.maxScore));
+      setWeightPercent('');
       setStatus('open');
       setFormError('');
     }
@@ -88,6 +94,19 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     [members]
   );
 
+  const totalPlannedWeight = useMemo(
+    () => calculateTotalPlannedWeight(activities),
+    [activities]
+  );
+
+  const planActivities = useMemo(
+    () =>
+      [...activities].sort((a, b) =>
+        (a.dueDate || a.createdAt).localeCompare(b.dueDate || b.createdAt)
+      ),
+    [activities]
+  );
+
   const openCreateForm = () => {
     setEditingActivity(null);
     setTitle('');
@@ -95,6 +114,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     setDescription('');
     setDueDate(toLocalDateKey(new Date()));
     setMaxScore(String(grading.maxScore));
+    setWeightPercent('');
     setStatus('open');
     setFormError('');
     onSetShowCreateModal(true);
@@ -107,6 +127,11 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     setDescription(act.description);
     setDueDate(act.dueDate);
     setMaxScore(String(act.maxScore));
+    setWeightPercent(
+      typeof act.weightPercent === 'number' && act.weightPercent > 0
+        ? String(act.weightPercent)
+        : ''
+    );
     setStatus(act.status);
     setFormError('');
     onSetShowCreateModal(true);
@@ -136,6 +161,22 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     }
     const normalizedMax = Math.round(parsedMax * 100) / 100;
 
+    let normalizedWeight: number | undefined;
+    const rawWeight = normalizeDecimalInput(weightPercent.trim());
+    if (rawWeight !== '') {
+      const parsedWeight = Number(rawWeight);
+      if (
+        Number.isNaN(parsedWeight) ||
+        !Number.isFinite(parsedWeight) ||
+        parsedWeight < 0 ||
+        parsedWeight > 100
+      ) {
+        setFormError('La ponderación (%) debe ser un número entre 0 y 100.');
+        return;
+      }
+      normalizedWeight = Math.round(parsedWeight * 100) / 100;
+    }
+
     setSaving(true);
     try {
       await onSaveActivity({
@@ -145,6 +186,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
         description: description.trim(),
         dueDate: dueDate || toLocalDateKey(new Date()),
         maxScore: normalizedMax,
+        weightPercent: normalizedWeight,
         status,
         createdAt: editingActivity
           ? editingActivity.createdAt
@@ -247,13 +289,13 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label
                   htmlFor="act-max"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Puntaje máximo (escala {scaleLabel})
+                  Puntaje máximo ({scaleLabel})
                 </label>
                 <input
                   id="act-max"
@@ -263,6 +305,26 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                   onChange={(e) =>
                     setMaxScore(normalizeDecimalInput(e.target.value))
                   }
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="act-weight"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Ponderación % (opcional)
+                </label>
+                <input
+                  id="act-weight"
+                  type="text"
+                  inputMode="decimal"
+                  value={weightPercent}
+                  onChange={(e) =>
+                    setWeightPercent(normalizeDecimalInput(e.target.value))
+                  }
+                  placeholder="Ej. 25"
                   className="w-full min-h-[44px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
                 />
               </div>
@@ -285,6 +347,14 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                 </select>
               </div>
             </div>
+
+            <p className="text-[11px] text-slate-500">
+              Plan de evaluación: asignado actualmente{' '}
+              <span className="font-mono font-semibold text-slate-700">
+                {totalPlannedWeight}%
+              </span>{' '}
+              de 100%. Déjalo vacío si usas promedio simple.
+            </p>
 
             <div>
               <label
@@ -370,6 +440,15 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                   ? 'Escala A–E'
                   : `Máx. ${selectedActivity.maxScore} pts`}
               </span>
+              {typeof selectedActivity.weightPercent === 'number' &&
+                selectedActivity.weightPercent > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-indigo-700">
+                      Ponderación: {selectedActivity.weightPercent}%
+                    </span>
+                  </>
+                )}
               <span aria-hidden="true">·</span>
               <span
                 className={
@@ -528,21 +607,53 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex p-1 bg-slate-200/70 rounded-xl">
-            {(['todas', 'open', 'closed'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setFilterStatus(st)}
-                className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                  filterStatus === st
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {st === 'todas' ? 'Todas' : st === 'open' ? 'Abiertas' : 'Cerradas'}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setViewTab('actividades')}
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                viewTab === 'actividades'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Actividades ({activities.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('plan')}
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                viewTab === 'plan'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Percent className="w-3.5 h-3.5" />
+              <span>Plan de evaluación</span>
+            </button>
           </div>
+
+          {viewTab === 'actividades' && (
+            <div className="inline-flex p-1 bg-slate-200/70 rounded-xl">
+              {(['todas', 'open', 'closed'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setFilterStatus(st)}
+                  className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                    filterStatus === st
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {st === 'todas'
+                    ? 'Todas'
+                    : st === 'open'
+                    ? 'Abiertas'
+                    : 'Cerradas'}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button
             type="button"
@@ -555,7 +666,128 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
         </div>
       </div>
 
-      {filteredActivities.length === 0 ? (
+      {viewTab === 'plan' ? (
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-display font-bold text-slate-900">
+                Plan de evaluación ponderado
+              </h2>
+              <p className="text-xs text-slate-600">
+                Define el porcentaje (%) de cada evaluación. Si ninguna actividad
+                tiene porcentaje asignado, se aplica promedio simple.
+              </p>
+            </div>
+            <div
+              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold tabular-nums whitespace-nowrap self-start sm:self-center ${
+                totalPlannedWeight > 100
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : totalPlannedWeight === 100
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+              }`}
+            >
+              Total asignado: {totalPlannedWeight}% / 100%
+            </div>
+          </div>
+
+          {totalPlannedWeight > 100 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p>
+                La suma de ponderaciones asignadas supera el 100% (
+                <span className="font-mono font-semibold">
+                  {totalPlannedWeight}%
+                </span>
+                ). Puedes editar las actividades abajo para ajustarlo.
+              </p>
+            </div>
+          )}
+
+          {planActivities.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+              <BookOpen className="w-9 h-9 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-800">
+                Todavía no hay evaluaciones registradas en el plan
+              </p>
+              <button
+                type="button"
+                onClick={openCreateForm}
+                className="min-h-[44px] px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white text-sm font-medium rounded-xl transition-colors cursor-pointer"
+              >
+                Crear primera actividad
+              </button>
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
+                    <th className="py-3 px-4">Evaluación / Actividad</th>
+                    <th className="py-3 px-3">Materia</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Fecha límite</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">
+                      Puntaje máx.
+                    </th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">
+                      Ponderación
+                    </th>
+                    <th className="py-3 px-4 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {planActivities.map((act) => {
+                    const hasWeight =
+                      typeof act.weightPercent === 'number' &&
+                      act.weightPercent > 0;
+                    return (
+                      <tr key={act.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">
+                            {act.title}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {act.status === 'open' ? 'Abierta' : 'Cerrada'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 text-xs text-slate-700">
+                          {act.subject}
+                        </td>
+                        <td className="py-3 px-3 text-xs font-mono text-slate-600 whitespace-nowrap">
+                          {formatDateKeyNumeric(act.dueDate)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-xs text-slate-700 whitespace-nowrap">
+                          {grading.gradeType === 'literal'
+                            ? 'A–E'
+                            : `${act.maxScore} pts`}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold whitespace-nowrap">
+                          {hasWeight ? (
+                            <span className="text-indigo-700">
+                              {act.weightPercent}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-normal">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openEditForm(act)}
+                            className="min-h-[34px] px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                          >
+                            Editar %
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : filteredActivities.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
           <BookOpen className="w-9 h-9 text-slate-300 mx-auto" />
           <p className="text-sm font-semibold text-slate-800">
@@ -615,6 +847,15 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                         ? 'Escala A–E'
                         : `${act.maxScore} pts`}
                     </span>
+                    {typeof act.weightPercent === 'number' &&
+                      act.weightPercent > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono font-semibold text-indigo-700">
+                            {act.weightPercent}%
+                          </span>
+                        </>
+                      )}
                   </div>
 
                   {act.description && (

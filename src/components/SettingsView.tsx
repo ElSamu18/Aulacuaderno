@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Save,
   UserPlus,
@@ -9,6 +9,7 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
+  ImagePlus,
 } from 'lucide-react';
 import type {
   Course,
@@ -28,6 +29,15 @@ import {
   numericToLiteral,
   resolveCourseGrading,
 } from '../utils/gradingUtils';
+import {
+  compressLogoFile,
+  type LogoBlobResult,
+} from '../utils/imageCompression';
+import {
+  removeCourseLogoInSupabase,
+  uploadCourseLogo,
+} from '../services/supabaseStorageService';
+import { CourseLogo } from './CourseLogo';
 
 interface SettingsViewProps {
   profile: UserProfile;
@@ -48,7 +58,7 @@ interface SettingsViewProps {
         | 'allowDecimals'
         | 'teacherName'
       >
-    >
+    > & { institutionLogoUrl?: string | null }
   ) => Promise<void>;
   onAddManualMember: (name: string, idCode?: string) => Promise<void>;
   onToggleMemberActive: (memberId: string, active: boolean) => Promise<void>;
@@ -99,6 +109,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [allowDecimals, setAllowDecimals] = useState<boolean>(
     initialResolved.allowDecimals
   );
+  const [stagedLogo, setStagedLogo] = useState<LogoBlobResult | null>(null);
+  const [removeExistingLogo, setRemoveExistingLogo] = useState(false);
+  const [processingLogo, setProcessingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configError, setConfigError] = useState('');
 
@@ -109,6 +123,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingCourse, setDeletingCourse] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (stagedLogo) {
+        URL.revokeObjectURL(stagedLogo.previewUrl);
+      }
+    };
+  }, [stagedLogo]);
 
   useEffect(() => {
     const resolved = resolveCourseGrading(course);
@@ -127,6 +149,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         : 'C'
     );
     setAllowDecimals(resolved.allowDecimals);
+    setStagedLogo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setRemoveExistingLogo(false);
     setConfigError('');
     setShowDeleteModal(false);
   }, [course, profile.name]);
@@ -150,6 +177,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setPassingLiteral('C');
     setAllowDecimals(cfg.allowDecimals);
     setConfigError('');
+  };
+
+  const handleLogoFileSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setConfigError('');
+    setProcessingLogo(true);
+    try {
+      const compressed = await compressLogoFile(files[0], 400);
+      setStagedLogo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return compressed;
+      });
+      setRemoveExistingLogo(false);
+    } catch (err) {
+      setConfigError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo procesar el logo seleccionado.'
+      );
+    } finally {
+      setProcessingLogo(false);
+    }
+  };
+
+  const handleClearLogo = () => {
+    setStagedLogo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    if (course.institutionLogoUrl) {
+      setRemoveExistingLogo(true);
+    }
   };
 
   const handleSaveGeneral = async (e: React.FormEvent) => {
@@ -222,6 +281,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     setSavingConfig(true);
     try {
+      let logoUpdatePayload: { institutionLogoUrl?: string | null } = {};
+      if (stagedLogo) {
+        const publicUrl = await uploadCourseLogo(
+          course.id,
+          stagedLogo.blob,
+          stagedLogo.contentType,
+          stagedLogo.ext
+        );
+        logoUpdatePayload = { institutionLogoUrl: publicUrl };
+      } else if (removeExistingLogo) {
+        try {
+          await removeCourseLogoInSupabase(course.id);
+        } catch {
+          // No bloquea la limpieza del campo en Firestore
+        }
+        logoUpdatePayload = { institutionLogoUrl: null };
+      }
+
       await onUpdateCourse({
         name: name.trim(),
         section: section.trim(),
@@ -233,8 +310,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         maxScore: finalMax,
         passingGrade: finalPassing,
         allowDecimals: finalAllowDecimals,
+        ...logoUpdatePayload,
       });
+      setStagedLogo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
+      setRemoveExistingLogo(false);
       onNotify('success', 'Ajustes del salón actualizados.');
+    } catch (err) {
+      setConfigError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron guardar los ajustes del salón.'
+      );
     } finally {
       setSavingConfig(false);
     }
@@ -564,6 +653,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </label>
         )}
 
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-slate-700">
+                Logo de la institución / universidad (opcional)
+              </p>
+              <p className="text-[11px] text-slate-500">
+                PNG, JPG o WebP · Se redimensiona automáticamente a máx. 400×400 px.
+              </p>
+            </div>
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleLogoFileSelected(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {(() => {
+            const activePreviewUrl = stagedLogo
+              ? stagedLogo.previewUrl
+              : !removeExistingLogo
+              ? course.institutionLogoUrl
+              : undefined;
+            return (
+              <div className="flex flex-wrap items-center gap-3">
+                {activePreviewUrl && (
+                  <CourseLogo
+                    src={activePreviewUrl}
+                    alt={`Logo de ${institution || name || 'la institución'}`}
+                    className="w-14 h-14 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
+                  />
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={processingLogo || savingConfig}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="min-h-[40px] px-3.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4 text-indigo-700" />
+                    <span>
+                      {processingLogo
+                        ? 'Optimizando...'
+                        : activePreviewUrl
+                        ? 'Cambiar logo'
+                        : 'Subir logo'}
+                    </span>
+                  </button>
+                  {activePreviewUrl && (
+                    <button
+                      type="button"
+                      disabled={savingConfig}
+                      onClick={handleClearLogo}
+                      className="min-h-[40px] px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Quitar logo</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
         {configError && (
           <p className="text-xs font-medium text-red-700" role="alert">
             {configError}
@@ -573,7 +732,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={savingConfig}
+            disabled={savingConfig || processingLogo}
             className="min-h-[44px] px-5 py-2.5 bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white text-sm font-medium rounded-xl transition-colors flex items-center gap-2 cursor-pointer"
           >
             <Save className="w-4 h-4" />

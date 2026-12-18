@@ -1,6 +1,7 @@
 import type {
   Activity,
   AttendanceDoc,
+  AttendanceStatus,
   Course,
   CourseMember,
   GradeType,
@@ -9,6 +10,7 @@ import type {
   LiteralGrade,
   Submission,
 } from '../types';
+import { formatDateKeyNumeric, toLocalDateKey } from './dateUtils';
 
 export interface GradeScalePresetConfig {
   id: GradingScalePreset;
@@ -370,12 +372,54 @@ export function normalizeScoreToScale(
   return (score / activityMaxScore) * targetMax;
 }
 
-export function calculateStudentAverage(
+export interface StudentEvaluationSummary {
+  isWeighted: boolean;
+  finalScore: number | null;
+  accumulatedScore: number | null;
+  projectedScore: number | null;
+  evaluatedWeightPercent: number;
+  totalPlannedWeightPercent: number;
+  gradedCount: number;
+}
+
+export function hasWeightedEvaluationPlan(
+  activities: Pick<Activity, 'weightPercent'>[]
+): boolean {
+  return activities.some(
+    (a) => typeof a.weightPercent === 'number' && a.weightPercent > 0
+  );
+}
+
+export function calculateTotalPlannedWeight(
+  activities: Pick<Activity, 'weightPercent'>[]
+): number {
+  const sum = activities.reduce(
+    (acc, a) =>
+      acc +
+      (typeof a.weightPercent === 'number' && a.weightPercent > 0
+        ? a.weightPercent
+        : 0),
+    0
+  );
+  return Math.round(sum * 100) / 100;
+}
+
+export function calculateActivityWeightedContribution(
+  grade: number,
+  activityMaxScore: number,
+  weightPercent: number,
+  courseMaxScore: number
+): number {
+  if (activityMaxScore <= 0 || weightPercent <= 0) return 0;
+  return (grade / activityMaxScore) * (weightPercent / 100) * courseMaxScore;
+}
+
+export function calculateStudentEvaluationSummary(
   member: Pick<CourseMember, 'id' | 'studentUid'>,
   activities: Activity[],
   submissions: Submission[],
   courseOrScale: CourseGradingLike
-): number | null {
+): StudentEvaluationSummary {
   const activityMap = new Map(activities.map((a) => [a.id, a]));
   const matchId = member.studentUid || member.id;
   const graded = submissions.filter(
@@ -386,21 +430,101 @@ export function calculateStudentAverage(
       activityMap.has(s.activityId)
   );
 
-  if (graded.length === 0) return null;
-
+  const isWeighted = hasWeightedEvaluationPlan(activities);
+  const totalPlannedWeightPercent = calculateTotalPlannedWeight(activities);
   const targetMax = getScaleMax(courseOrScale);
-  const totalNormalized = graded.reduce((acc, sub) => {
+
+  if (graded.length === 0) {
+    return {
+      isWeighted,
+      finalScore: null,
+      accumulatedScore: null,
+      projectedScore: null,
+      evaluatedWeightPercent: 0,
+      totalPlannedWeightPercent,
+      gradedCount: 0,
+    };
+  }
+
+  if (!isWeighted) {
+    const totalNormalized = graded.reduce((acc, sub) => {
+      const act = activityMap.get(sub.activityId)!;
+      const rawGrade =
+        typeof sub.grade === 'number'
+          ? sub.grade
+          : sub.gradeLabel
+          ? literalToNumeric(sub.gradeLabel)
+          : 0;
+      return acc + normalizeScoreToScale(rawGrade, act.maxScore, targetMax);
+    }, 0);
+    const simpleAvg = Math.round((totalNormalized / graded.length) * 10) / 10;
+    return {
+      isWeighted: false,
+      finalScore: simpleAvg,
+      accumulatedScore: simpleAvg,
+      projectedScore: simpleAvg,
+      evaluatedWeightPercent: 0,
+      totalPlannedWeightPercent: 0,
+      gradedCount: graded.length,
+    };
+  }
+
+  let accumulatedRaw = 0;
+  let evaluatedWeight = 0;
+
+  for (const sub of graded) {
     const act = activityMap.get(sub.activityId)!;
+    const weight =
+      typeof act.weightPercent === 'number' && act.weightPercent > 0
+        ? act.weightPercent
+        : 0;
+    if (weight <= 0) continue;
+
     const rawGrade =
       typeof sub.grade === 'number'
         ? sub.grade
         : sub.gradeLabel
         ? literalToNumeric(sub.gradeLabel)
         : 0;
-    return acc + normalizeScoreToScale(rawGrade, act.maxScore, targetMax);
-  }, 0);
+    accumulatedRaw += calculateActivityWeightedContribution(
+      rawGrade,
+      act.maxScore,
+      weight,
+      targetMax
+    );
+    evaluatedWeight += weight;
+  }
 
-  return Math.round((totalNormalized / graded.length) * 10) / 10;
+  const roundedAccumulated = Math.round(accumulatedRaw * 10) / 10;
+  const roundedEvaluated = Math.round(evaluatedWeight * 100) / 100;
+  const projectedScore =
+    evaluatedWeight > 0
+      ? Math.round((accumulatedRaw / (evaluatedWeight / 100)) * 10) / 10
+      : null;
+
+  return {
+    isWeighted: true,
+    finalScore: evaluatedWeight > 0 ? roundedAccumulated : null,
+    accumulatedScore: evaluatedWeight > 0 ? roundedAccumulated : null,
+    projectedScore,
+    evaluatedWeightPercent: roundedEvaluated,
+    totalPlannedWeightPercent,
+    gradedCount: graded.length,
+  };
+}
+
+export function calculateStudentAverage(
+  member: Pick<CourseMember, 'id' | 'studentUid'>,
+  activities: Activity[],
+  submissions: Submission[],
+  courseOrScale: CourseGradingLike
+): number | null {
+  return calculateStudentEvaluationSummary(
+    member,
+    activities,
+    submissions,
+    courseOrScale
+  ).finalScore;
 }
 
 export function calculateCourseAverage(
@@ -480,6 +604,178 @@ export function buildCsvWithBom(
   const headerLine = headers.map(escapeCsvCell).join(',');
   const bodyLines = rows.map((row) => row.map(escapeCsvCell).join(','));
   return '\uFEFF' + [headerLine, ...bodyLines].join('\r\n');
+}
+
+function sanitizeFilenameSegment(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export function buildExportFilename(
+  prefix: 'notas' | 'asistencia',
+  course: Pick<Course, 'name' | 'section' | 'joinCode'>,
+  dateKey: string = toLocalDateKey()
+): string {
+  const parts = [sanitizeFilenameSegment(course.name), sanitizeFilenameSegment(course.section)]
+    .filter(Boolean)
+    .join('_');
+  const slug = parts || sanitizeFilenameSegment(course.joinCode) || 'salon';
+  return `${prefix}_${slug}_${dateKey}.csv`;
+}
+
+export function buildGradesExportCsv(
+  course: Course,
+  members: CourseMember[],
+  activities: Activity[],
+  submissions: Submission[],
+  dateKey: string = toLocalDateKey()
+): { filename: string; csv: string } {
+  const activeMembers = members.filter((m) => m.active);
+  const sortedActivities = [...activities].sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '')
+  );
+  const subLookup = new Map<string, Submission>();
+  for (const s of submissions) {
+    subLookup.set(`${s.studentUid}_${s.activityId}`, s);
+  }
+
+  const grading = resolveCourseGrading(course);
+  const isWeighted = hasWeightedEvaluationPlan(activities);
+
+  const headers = [
+    'Nombre',
+    'Correo / ID',
+    ...sortedActivities.map((a) => {
+      const weightTag =
+        typeof a.weightPercent === 'number' && a.weightPercent > 0
+          ? ` ${a.weightPercent}%`
+          : '';
+      return grading.gradeType === 'literal'
+        ? `${a.title} (A-E${weightTag})`
+        : `${a.title} (/${a.maxScore}${weightTag})`;
+    }),
+    isWeighted
+      ? grading.gradeType === 'literal'
+        ? 'Total acumulado ponderado (A-E)'
+        : `Total acumulado ponderado (/${grading.maxScore})`
+      : grading.gradeType === 'literal'
+      ? 'Promedio (A-E)'
+      : `Promedio (/${grading.maxScore})`,
+    'Estado',
+  ];
+
+  const rows = activeMembers.map((member) => {
+    const summary = calculateStudentEvaluationSummary(
+      member,
+      activities,
+      submissions,
+      course
+    );
+    const idLabel =
+      member.studentIdCode || (member.studentUid ? member.studentUid : 'Manual');
+    const passing = isAveragePassing(summary.finalScore, course);
+    const statusLabel =
+      summary.finalScore === null
+        ? 'Sin notas'
+        : passing
+        ? 'Aprobado'
+        : 'Reprobado';
+
+    return [
+      member.name,
+      idLabel,
+      ...sortedActivities.map((act) => {
+        const sub = member.studentUid
+          ? subLookup.get(`${member.studentUid}_${act.id}`)
+          : undefined;
+        if (!sub) return 'Sin entregar';
+        if (sub.status === 'submitted') return 'Por corregir';
+        return formatSubmissionGrade(sub, act.maxScore, course);
+      }),
+      summary.finalScore !== null
+        ? grading.gradeType === 'literal'
+          ? numericToLiteral(summary.finalScore)
+          : summary.finalScore
+        : '-',
+      statusLabel,
+    ];
+  });
+
+  return {
+    filename: buildExportFilename('notas', course, dateKey),
+    csv: buildCsvWithBom(headers, rows),
+  };
+}
+
+export function buildAttendanceExportCsv(
+  course: Course,
+  members: CourseMember[],
+  attendanceDocs: AttendanceDoc[],
+  dateKey: string = toLocalDateKey()
+): { filename: string; csv: string } {
+  const activeMembers = members.filter((m) => m.active);
+  const sortedDocs = [...attendanceDocs].sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+
+  const codeMap: Record<AttendanceStatus, string> = {
+    presente: 'P',
+    tarde: 'T',
+    ausente: 'A',
+    justificado: 'J',
+  };
+
+  const headers = [
+    'Nombre',
+    ...sortedDocs.map((d) => formatDateKeyNumeric(d.date)),
+    'Total Presentes',
+    'Total Ausentes',
+    '% de Asistencia',
+  ];
+
+  const rows = activeMembers.map((member) => {
+    let totalPresentes = 0;
+    let totalAusentes = 0;
+
+    const dateCells = sortedDocs.map((dayDoc) => {
+      const entry = dayDoc.records?.[member.id];
+      if (!entry) return '-';
+      if (entry.status === 'presente' || entry.status === 'tarde') {
+        totalPresentes++;
+      } else if (entry.status === 'ausente') {
+        totalAusentes++;
+      }
+      return codeMap[entry.status] || '-';
+    });
+
+    const pct = calculateAttendancePercentage(member.id, attendanceDocs);
+
+    return [
+      member.name,
+      ...dateCells,
+      totalPresentes,
+      totalAusentes,
+      pct !== null ? `${pct}%` : '-',
+    ];
+  });
+
+  return {
+    filename: buildExportFilename('asistencia', course, dateKey),
+    csv: buildCsvWithBom(headers, rows),
+  };
+}
+
+export function triggerCsvDownload(filename: string, csvContent: string): void {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export function mapClientPointToNormalized(

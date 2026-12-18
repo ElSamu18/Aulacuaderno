@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ClipboardCheck,
   FilePlus2,
@@ -10,6 +10,10 @@ import {
   ArrowRight,
   Copy,
   Share2,
+  Download,
+  ChevronDown,
+  FileSpreadsheet,
+  ClipboardList,
 } from 'lucide-react';
 import type {
   Activity,
@@ -26,13 +30,19 @@ import {
   toLocalDateKey,
 } from '../utils/dateUtils';
 import {
+  buildAttendanceExportCsv,
   buildCourseInviteUrl,
+  buildGradesExportCsv,
   calculateCourseAverage,
+  calculateTotalPlannedWeight,
   formatCourseScaleLabel,
   formatPassingGradeDisplay,
+  hasWeightedEvaluationPlan,
   numericToLiteral,
   resolveCourseGrading,
+  triggerCsvDownload,
 } from '../utils/gradingUtils';
+import { CourseLogo } from './CourseLogo';
 
 interface TeacherDashboardProps {
   profile: UserProfile;
@@ -74,9 +84,35 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     .filter((s) => s.status === 'submitted')
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
 
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowExportMenu(false);
+    };
+    window.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [showExportMenu]);
+
   const grading = resolveCourseGrading(course);
   const scaleLabel = formatCourseScaleLabel(course);
   const passingLabel = formatPassingGradeDisplay(course);
+  const isWeighted = hasWeightedEvaluationPlan(activities);
+  const totalPlannedWeight = calculateTotalPlannedWeight(activities);
 
   const courseAverage = calculateCourseAverage(
     members,
@@ -84,6 +120,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     submissions,
     course
   );
+
+  const handleExportGrades = () => {
+    setShowExportMenu(false);
+    const { filename, csv } = buildGradesExportCsv(
+      course,
+      members,
+      activities,
+      submissions
+    );
+    triggerCsvDownload(filename, csv);
+    onNotify('success', `Calificaciones exportadas (${filename}).`);
+  };
+
+  const handleExportAttendance = () => {
+    setShowExportMenu(false);
+    const { filename, csv } = buildAttendanceExportCsv(
+      course,
+      members,
+      attendanceDocs
+    );
+    triggerCsvDownload(filename, csv);
+    onNotify('success', `Asistencia exportada (${filename}).`);
+  };
 
   const handleCopyCode = async () => {
     try {
@@ -117,22 +176,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     <div className="space-y-8">
       {/* Cabecera contextual */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-indigo-700">
-            <span>{course.institution || profile.institution || 'Salón'}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Código{' '}
-              <strong className="font-mono font-bold">{course.joinCode}</strong>
-            </span>
+        <div className="flex items-start gap-3.5 min-w-0">
+          <CourseLogo
+            src={course.institutionLogoUrl}
+            alt={course.institution || course.name}
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-indigo-700">
+              <span>{course.institution || profile.institution || 'Salón'}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Código{' '}
+                <strong className="font-mono font-bold">{course.joinCode}</strong>
+              </span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-display font-bold text-slate-900 mt-1">
+              {course.name}
+              {course.section ? ` — ${course.section}` : ''}
+            </h1>
+            <p className="text-sm text-slate-600 mt-1">
+              Hoy ({formatDateKeyShortEs(todayKey)}) · {profile.name}
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-display font-bold text-slate-900 mt-1">
-            {course.name}
-            {course.section ? ` — ${course.section}` : ''}
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Hoy ({formatDateKeyShortEs(todayKey)}) · {profile.name}
-          </p>
         </div>
 
         {/* Accesos rápidos */}
@@ -153,6 +219,58 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             <Share2 className="w-3.5 h-3.5 text-emerald-700" />
             <span>Invitar por WhatsApp</span>
           </button>
+
+          <div className="relative" ref={exportMenuRef}>
+            <button
+              type="button"
+              disabled={activeMembers.length === 0}
+              onClick={() => setShowExportMenu((v) => !v)}
+              aria-expanded={showExportMenu}
+              aria-haspopup="menu"
+              className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 text-slate-800 text-xs font-medium rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-600" />
+              <span>Exportar</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+            </button>
+
+            {showExportMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-40"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportGrades}
+                  className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <div>
+                    <p className="font-semibold">Exportar Calificaciones</p>
+                    <p className="text-[11px] text-slate-500">
+                      Plan de evaluación CSV para Excel
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportAttendance}
+                  className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <ClipboardList className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <div>
+                    <p className="font-semibold">Exportar Asistencia</p>
+                    <p className="text-[11px] text-slate-500">
+                      Registro diario P/T/A/J y totales CSV
+                    </p>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => onNavigate('asistencia')}
@@ -256,7 +374,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <div className="flex items-start justify-between gap-2 text-slate-500 text-xs font-medium">
-            <span>Promedio general</span>
+            <span>
+              {isWeighted ? 'Promedio acumulado' : 'Promedio general'}
+            </span>
             <TrendingUp className="w-4 h-4 text-indigo-600 shrink-0" />
           </div>
           <p className="mt-3 text-2xl sm:text-3xl font-display font-bold text-slate-900 tabular-nums">
@@ -283,7 +403,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             )}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Escala {scaleLabel} · Mín. {passingLabel}
+            {isWeighted
+              ? `Plan ${totalPlannedWeight}% asignado · Mín. ${passingLabel}`
+              : `Escala ${scaleLabel} · Mín. ${passingLabel}`}
           </p>
         </div>
       </div>

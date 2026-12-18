@@ -119,6 +119,107 @@ export async function compressImageFile(
   }
 }
 
+export interface LogoBlobResult {
+  previewUrl: string;
+  blob: Blob;
+  contentType: 'image/webp' | 'image/png' | 'image/jpeg';
+  ext: 'webp' | 'png' | 'jpg';
+  width: number;
+  height: number;
+  compressedBytes: number;
+}
+
+function canvasToBlobWithType(
+  canvas: HTMLCanvasElement,
+  mimeType: 'image/webp' | 'image/png' | 'image/jpeg',
+  quality?: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Redimensiona y comprime el logo institucional en un <canvas> (máx. 400x400 px)
+ * conservando transparencia en PNG/WebP.
+ */
+export async function compressLogoFile(
+  file: File,
+  maxDimension = 400
+): Promise<LogoBlobResult> {
+  const validTypes = ['image/png', 'image/jpeg', 'image/webp'];
+  if (file.type && !validTypes.includes(file.type) && !file.type.startsWith('image/')) {
+    throw new Error('Selecciona una imagen PNG, JPG o WebP válida.');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageForCanvas(objectUrl);
+    let targetW = img.naturalWidth || img.width;
+    let targetH = img.naturalHeight || img.height;
+
+    if (targetW > maxDimension || targetH > maxDimension) {
+      if (targetW >= targetH) {
+        targetH = Math.max(1, Math.round((targetH / targetW) * maxDimension));
+        targetW = maxDimension;
+      } else {
+        targetW = Math.max(1, Math.round((targetW / targetH) * maxDimension));
+        targetH = maxDimension;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('No se pudo inicializar el lienzo para el logo.');
+    }
+
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    let blob = await canvasToBlobWithType(canvas, 'image/webp', 0.85);
+    let contentType: LogoBlobResult['contentType'] = 'image/webp';
+    let ext: LogoBlobResult['ext'] = 'webp';
+
+    if (!blob || blob.type !== 'image/webp') {
+      if (file.type === 'image/png') {
+        blob = await canvasToBlobWithType(canvas, 'image/png');
+        contentType = 'image/png';
+        ext = 'png';
+      } else {
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        blob = await canvasToBlobWithType(canvas, 'image/jpeg', 0.85);
+        contentType = 'image/jpeg';
+        ext = 'jpg';
+      }
+    }
+
+    if (!blob) {
+      throw new Error('No se pudo procesar el logo seleccionado.');
+    }
+
+    return {
+      previewUrl: URL.createObjectURL(blob),
+      blob,
+      contentType,
+      ext,
+      width: targetW,
+      height: targetH,
+      compressedBytes: blob.size,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /**
  * Rota una imagen local (ObjectURL/Blob) 90° en sentido horario antes de subirla.
  */

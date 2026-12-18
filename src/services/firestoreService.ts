@@ -17,7 +17,10 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { removeCourseFilesInSupabase } from './supabaseStorageService';
+import {
+  removeCourseFilesInSupabase,
+  uploadCourseLogo,
+} from './supabaseStorageService';
 import type {
   Activity,
   AttendanceDoc,
@@ -146,10 +149,18 @@ export function subscribeTeacherCourses(
   );
 }
 
+export interface CourseLogoUploadInput {
+  blob: Blob;
+  contentType: 'image/webp' | 'image/png' | 'image/jpeg';
+  ext: 'webp' | 'png' | 'jpg';
+}
+
 export async function createCourse(input: {
   name: string;
   section: string;
   institution: string;
+  institutionLogoUrl?: string;
+  logoUpload?: CourseLogoUploadInput | null;
   gradeScale: GradingScale;
   gradeType?: GradeType;
   minScore?: number;
@@ -164,6 +175,16 @@ export async function createCourse(input: {
   const joinCode = generateJoinCode(6);
   const createdAt = new Date().toISOString();
 
+  let uploadedLogoUrl = input.institutionLogoUrl?.trim() || undefined;
+  if (input.logoUpload) {
+    uploadedLogoUrl = await uploadCourseLogo(
+      courseRef.id,
+      input.logoUpload.blob,
+      input.logoUpload.contentType,
+      input.logoUpload.ext
+    );
+  }
+
   const courseData: Omit<Course, 'id'> = {
     name: input.name.trim(),
     section: input.section.trim(),
@@ -176,6 +197,9 @@ export async function createCourse(input: {
     createdAt,
   };
 
+  if (uploadedLogoUrl) {
+    courseData.institutionLogoUrl = uploadedLogoUrl;
+  }
   if (input.gradeType !== undefined) {
     courseData.gradeType = input.gradeType;
   }
@@ -223,14 +247,27 @@ export async function updateCourseSettings(
       | 'allowDecimals'
       | 'teacherName'
     >
-  >,
+  > & { institutionLogoUrl?: string | null },
   joinCode?: string
 ): Promise<void> {
   const database = requireDb();
   const path = `courses/${courseId}`;
   try {
     const batch = writeBatch(database);
-    batch.update(doc(database, 'courses', courseId), updates);
+    const firestoreUpdates: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(updates)) {
+      if (key === 'institutionLogoUrl') {
+        if (val === null) {
+          firestoreUpdates.institutionLogoUrl = deleteField();
+        } else if (typeof val === 'string' && val.trim()) {
+          firestoreUpdates.institutionLogoUrl = val.trim();
+        }
+      } else if (val !== undefined) {
+        firestoreUpdates[key] = val;
+      }
+    }
+
+    batch.update(doc(database, 'courses', courseId), firestoreUpdates);
     if (joinCode && (updates.name || updates.section || updates.institution)) {
       const codeUpdates: Record<string, string> = {};
       if (updates.name !== undefined) codeUpdates.name = updates.name;
@@ -647,19 +684,26 @@ export async function saveCourseActivity(
     : doc(collection(database, 'courses', courseId, 'activities'));
   const path = `courses/${courseId}/activities/${actRef.id}`;
   try {
-    await setDoc(
-      actRef,
-      {
-        title: activity.title,
-        subject: activity.subject,
-        description: activity.description,
-        dueDate: activity.dueDate,
-        maxScore: activity.maxScore,
-        status: activity.status,
-        createdAt: activity.createdAt,
-      },
-      { merge: true }
-    );
+    const payload: Record<string, unknown> = {
+      title: activity.title,
+      subject: activity.subject,
+      description: activity.description,
+      dueDate: activity.dueDate,
+      maxScore: activity.maxScore,
+      status: activity.status,
+      createdAt: activity.createdAt,
+    };
+
+    if (
+      typeof activity.weightPercent === 'number' &&
+      !Number.isNaN(activity.weightPercent)
+    ) {
+      payload.weightPercent = activity.weightPercent;
+    } else if (activity.id) {
+      payload.weightPercent = deleteField();
+    }
+
+    await setDoc(actRef, payload, { merge: true });
     return actRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

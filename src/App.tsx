@@ -11,6 +11,8 @@ import {
   Plus,
   School,
   Heart,
+  ImagePlus,
+  Trash2,
 } from 'lucide-react';
 import {
   auth,
@@ -65,6 +67,10 @@ import {
   literalToNumeric,
   normalizeDecimalInput,
 } from './utils/gradingUtils';
+import {
+  compressLogoFile,
+  type LogoBlobResult,
+} from './utils/imageCompression';
 import { FirebaseConfigNotice } from './components/FirebaseConfigNotice';
 import { AuthScreen } from './components/AuthScreen';
 import { TeacherDashboard } from './components/TeacherDashboard';
@@ -75,6 +81,7 @@ import { GradebookView } from './components/GradebookView';
 import { SettingsView } from './components/SettingsView';
 import { StudentPortalView } from './components/StudentPortalView';
 import { SupportModal } from './components/SupportModal';
+import { CourseLogo } from './components/CourseLogo';
 
 const TEACHER_NAV: Array<{
   id: TeacherSection;
@@ -170,6 +177,11 @@ export default function App() {
   const [newCoursePassingLiteral, setNewCoursePassingLiteral] =
     useState<LiteralGrade>('C');
   const [newCourseAllowDecimals, setNewCourseAllowDecimals] = useState(false);
+  const [newCourseLogo, setNewCourseLogo] = useState<LogoBlobResult | null>(
+    null
+  );
+  const [processingNewLogo, setProcessingNewLogo] = useState(false);
+  const newLogoInputRef = useRef<HTMLInputElement | null>(null);
   const [creatingCourse, setCreatingCourse] = useState(false);
   const [courseFormError, setCourseFormError] = useState('');
 
@@ -451,6 +463,43 @@ export default function App() {
     setCourseFormError('');
   };
 
+  const clearNewCourseLogo = useCallback(() => {
+    setNewCourseLogo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (newCourseLogo) {
+        URL.revokeObjectURL(newCourseLogo.previewUrl);
+      }
+    };
+  }, [newCourseLogo]);
+
+  const handleNewCourseLogoSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    setCourseFormError('');
+    setProcessingNewLogo(true);
+    try {
+      const compressed = await compressLogoFile(file, 400);
+      setNewCourseLogo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return compressed;
+      });
+    } catch (err) {
+      setCourseFormError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo procesar el logo seleccionado.'
+      );
+    } finally {
+      setProcessingNewLogo(false);
+    }
+  };
+
   const resetCreateCourseForm = () => {
     const cfg = getPresetConfig('0-20');
     setNewCourseName('');
@@ -462,6 +511,7 @@ export default function App() {
     setNewCoursePassing(String(cfg.passingGrade));
     setNewCoursePassingLiteral('C');
     setNewCourseAllowDecimals(cfg.allowDecimals);
+    clearNewCourseLogo();
     setCourseFormError('');
   };
 
@@ -544,6 +594,13 @@ export default function App() {
         section: newCourseSection.trim(),
         institution:
           newCourseInstitution.trim() || profile.institution || '',
+        logoUpload: newCourseLogo
+          ? {
+              blob: newCourseLogo.blob,
+              contentType: newCourseLogo.contentType,
+              ext: newCourseLogo.ext,
+            }
+          : null,
         gradeScale: finalGradeScale,
         gradeType: finalGradeType,
         minScore: finalMin,
@@ -960,6 +1017,46 @@ export default function App() {
                   </button>
                 </div>
 
+                {/* Tarjetas de salones cuando el docente tiene más de 1 salón */}
+                {teacherCourses.length > 1 && teacherSection === 'inicio' && (
+                  <div className="no-print flex items-center gap-2.5 overflow-x-auto pb-1">
+                    {teacherCourses.map((c) => {
+                      const selected = c.id === activeCourse.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCourseId(c.id);
+                            setSelectedActivityId(null);
+                          }}
+                          className={`min-w-[200px] max-w-[260px] shrink-0 text-left px-3.5 py-2.5 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
+                            selected
+                              ? 'bg-indigo-50/70 border-indigo-300 shadow-2xs'
+                              : 'bg-white border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <CourseLogo
+                            src={c.institutionLogoUrl}
+                            alt={c.institution || c.name}
+                            className="w-10 h-10 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">
+                              {c.name}
+                              {c.section ? ` · ${c.section}` : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {c.institution || 'Salón'} ·{' '}
+                              <span className="font-mono">{c.joinCode}</span>
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {teacherSection === 'inicio' && (
                   <TeacherDashboard
                     profile={profile}
@@ -1130,7 +1227,7 @@ export default function App() {
           aria-modal="true"
           aria-labelledby="create-course-title"
         >
-          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 p-6 space-y-5">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 p-6 space-y-5 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2
                 id="create-course-title"
@@ -1140,7 +1237,10 @@ export default function App() {
               </h2>
               <button
                 type="button"
-                onClick={() => setShowCreateCourseModal(false)}
+                onClick={() => {
+                  setShowCreateCourseModal(false);
+                  resetCreateCourseForm();
+                }}
                 className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 Cerrar
@@ -1337,6 +1437,61 @@ export default function App() {
                 )}
               </div>
 
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Logo de la institución / universidad (opcional)
+                </label>
+                <input
+                  ref={newLogoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleNewCourseLogoSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex items-center gap-3">
+                  {newCourseLogo && (
+                    <img
+                      src={newCourseLogo.previewUrl}
+                      alt="Vista previa del logo"
+                      className="w-12 h-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={processingNewLogo || creatingCourse}
+                      onClick={() => newLogoInputRef.current?.click()}
+                      className="min-h-[40px] px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImagePlus className="w-4 h-4 text-indigo-700" />
+                      <span>
+                        {processingNewLogo
+                          ? 'Optimizando...'
+                          : newCourseLogo
+                          ? 'Cambiar logo'
+                          : 'Subir logo'}
+                      </span>
+                    </button>
+                    {newCourseLogo && (
+                      <button
+                        type="button"
+                        onClick={clearNewCourseLogo}
+                        className="min-h-[40px] px-2.5 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-medium rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Quitar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  PNG, JPG o WebP · Se redimensiona a máx. 400×400 px.
+                </p>
+              </div>
+
               {courseFormError && (
                 <p className="text-xs font-medium text-red-700" role="alert">
                   {courseFormError}
@@ -1346,14 +1501,17 @@ export default function App() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowCreateCourseModal(false)}
+                  onClick={() => {
+                    setShowCreateCourseModal(false);
+                    resetCreateCourseForm();
+                  }}
                   className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-xl cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  disabled={creatingCourse}
+                  disabled={creatingCourse || processingNewLogo}
                   className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-xl cursor-pointer"
                 >
                   {creatingCourse ? 'Creando...' : 'Crear salón'}

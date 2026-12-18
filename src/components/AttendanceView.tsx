@@ -17,14 +17,14 @@ import type {
   CourseMember,
 } from '../types';
 import {
-  formatDateKeyNumeric,
   formatDateKeyShortEs,
   getLocalMonthKey,
   toLocalDateKey,
 } from '../utils/dateUtils';
 import {
-  buildCsvWithBom,
+  buildAttendanceExportCsv,
   calculateAttendancePercentage,
+  triggerCsvDownload,
 } from '../utils/gradingUtils';
 
 interface AttendanceViewProps {
@@ -158,48 +158,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   const handleExportCsv = () => {
-    const sortedDocs = [...attendanceDocs].sort((a, b) =>
-      a.date.localeCompare(b.date)
+    const { filename, csv } = buildAttendanceExportCsv(
+      course,
+      members,
+      attendanceDocs
     );
-
-    const headers = [
-      'ID / Cuenta',
-      'Estudiante',
-      ...sortedDocs.map((d) => formatDateKeyNumeric(d.date)),
-      '% Asistencia',
-    ];
-
-    const rows = activeMembers.map((member) => {
-      const pct = calculateAttendancePercentage(member.id, attendanceDocs);
-      return [
-        member.studentIdCode || (member.studentUid ? 'Con cuenta' : 'Manual'),
-        member.name,
-        ...sortedDocs.map((dayDoc) => {
-          const entry = dayDoc.records?.[member.id];
-          if (!entry) return '-';
-          const mapLabel: Record<AttendanceStatus, string> = {
-            presente: 'Presente',
-            tarde: 'Tarde',
-            ausente: 'Ausente',
-            justificado: 'Justificado',
-          };
-          return entry.note
-            ? `${mapLabel[entry.status]} (${entry.note})`
-            : mapLabel[entry.status];
-        }),
-        pct !== null ? `${pct}%` : '-',
-      ];
-    });
-
-    const csv = buildCsvWithBom(headers, rows);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `asistencia_${course.joinCode}_${selectedDate}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    onNotify('success', 'CSV de asistencia exportado (UTF-8 para Excel).');
+    triggerCsvDownload(filename, csv);
+    onNotify('success', `Asistencia exportada (${filename}).`);
   };
 
   const dayStats = useMemo(() => {

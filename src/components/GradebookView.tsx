@@ -10,18 +10,21 @@ import type {
 } from '../types';
 import { formatDateKeyNumeric, toLocalDateKey } from '../utils/dateUtils';
 import {
-  buildCsvWithBom,
+  buildGradesExportCsv,
   calculateAttendancePercentage,
-  calculateStudentAverage,
+  calculateStudentEvaluationSummary,
+  calculateTotalPlannedWeight,
   formatAverageDisplay,
   formatCourseScaleLabel,
   formatPassingGradeDisplay,
   formatSubmissionGrade,
+  hasWeightedEvaluationPlan,
   isAveragePassing,
   isSubmissionPassing,
-  numericToLiteral,
   resolveCourseGrading,
+  triggerCsvDownload,
 } from '../utils/gradingUtils';
+import { CourseLogo } from './CourseLogo';
 
 interface GradebookViewProps {
   profile: UserProfile;
@@ -73,63 +76,18 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
   const grading = resolveCourseGrading(course);
   const scaleLabel = formatCourseScaleLabel(course);
   const passingLabel = formatPassingGradeDisplay(course);
+  const isWeighted = hasWeightedEvaluationPlan(activities);
+  const totalPlannedWeight = calculateTotalPlannedWeight(activities);
 
   const handleExportCsv = () => {
-    const headers = [
-      'ID / Cuenta',
-      'Estudiante',
-      ...sortedActivities.map((a) =>
-        grading.gradeType === 'literal'
-          ? `${a.title} (A–E)`
-          : `${a.title} (/${a.maxScore})`
-      ),
-      grading.gradeType === 'literal'
-        ? 'Promedio (A–E)'
-        : `Promedio (/${grading.maxScore})`,
-      '% Asistencia',
-    ];
-
-    const rows = activeMembers.map((member) => {
-      const avg = calculateStudentAverage(
-        member,
-        activities,
-        submissions,
-        course
-      );
-      const attPct = calculateAttendancePercentage(member.id, attendanceDocs);
-
-      return [
-        member.studentIdCode || (member.studentUid ? 'Con cuenta' : 'Manual'),
-        member.name,
-        ...sortedActivities.map((act) => {
-          const sub = member.studentUid
-            ? subLookup.get(`${member.studentUid}_${act.id}`)
-            : undefined;
-          if (!sub) return 'Sin entregar';
-          if (sub.status === 'submitted') return 'Por corregir';
-          if (grading.gradeType === 'literal') {
-            return formatSubmissionGrade(sub, act.maxScore, course);
-          }
-          return sub.grade ?? '';
-        }),
-        avg !== null
-          ? grading.gradeType === 'literal'
-            ? numericToLiteral(avg)
-            : avg
-          : '-',
-        attPct !== null ? `${attPct}%` : '-',
-      ];
-    });
-
-    const csv = buildCsvWithBom(headers, rows);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `sabana_notas_${course.joinCode}_${toLocalDateKey()}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    onNotify('success', 'Sábana de calificaciones exportada en CSV.');
+    const { filename, csv } = buildGradesExportCsv(
+      course,
+      members,
+      activities,
+      submissions
+    );
+    triggerCsvDownload(filename, csv);
+    onNotify('success', `Calificaciones exportadas (${filename}).`);
   };
 
   const previewActivity = previewSubmission
@@ -139,19 +97,27 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
   return (
     <div className="space-y-6">
       <div className="hidden print-only mb-6 border-b-2 border-slate-800 pb-4">
-        <div className="flex justify-between items-end">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-              {course.institution || profile.institution || 'Institución Educativa'}
-            </p>
-            <h1 className="text-xl font-bold text-slate-900">
-              Sábana de Calificaciones — {course.name}
-              {course.section ? ` (${course.section})` : ''}
-            </h1>
-            <p className="text-xs text-slate-600 mt-1">
-              Docente: {course.teacherName || profile.name} · Escala{' '}
-              {scaleLabel} · Mínima aprobatoria: {passingLabel}
-            </p>
+        <div className="flex justify-between items-end gap-4">
+          <div className="flex items-center gap-3">
+            <CourseLogo
+              src={course.institutionLogoUrl}
+              alt={course.institution || course.name}
+              className="w-12 h-12 rounded-lg object-contain border border-slate-300 bg-white p-0.5 shrink-0"
+            />
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                {course.institution || profile.institution || 'Institución Educativa'}
+              </p>
+              <h1 className="text-xl font-bold text-slate-900">
+                Sábana de Calificaciones — {course.name}
+                {course.section ? ` (${course.section})` : ''}
+              </h1>
+              <p className="text-xs text-slate-600 mt-1">
+                Docente: {course.teacherName || profile.name} · Escala{' '}
+                {scaleLabel} · Mínima aprobatoria: {passingLabel}
+                {isWeighted ? ` · Plan ponderado (${totalPlannedWeight}%)` : ''}
+              </p>
+            </div>
           </div>
           <p className="text-xs text-slate-600">
             Fecha de emisión: {formatDateKeyNumeric(toLocalDateKey())}
@@ -211,17 +177,29 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                       {grading.gradeType === 'literal'
                         ? 'A–E'
                         : `/${act.maxScore} pts`}
+                      {typeof act.weightPercent === 'number' &&
+                      act.weightPercent > 0
+                        ? ` · ${act.weightPercent}%`
+                        : ''}
                     </span>
                   </th>
                 ))}
                 <th className="py-3 px-4 text-right whitespace-nowrap">
-                  Promedio
+                  {isWeighted ? 'Acumulado' : 'Promedio'}
                   <span className="block text-[11px] font-normal text-slate-500 font-mono">
                     {grading.gradeType === 'literal'
                       ? 'A–E'
                       : `/${grading.maxScore}`}
                   </span>
                 </th>
+                {isWeighted && (
+                  <th className="py-3 px-3 text-right whitespace-nowrap">
+                    Proyectado
+                    <span className="block text-[11px] font-normal text-slate-500 font-mono">
+                      Sobre evaluado
+                    </span>
+                  </th>
+                )}
                 <th className="py-3 px-4 text-right whitespace-nowrap">
                   % Asistencia
                 </th>
@@ -230,12 +208,13 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
 
             <tbody className="divide-y divide-slate-100 text-sm">
               {activeMembers.map((member) => {
-                const avg = calculateStudentAverage(
+                const summary = calculateStudentEvaluationSummary(
                   member,
                   activities,
                   submissions,
                   course
                 );
+                const avg = summary.finalScore;
                 const attPct = calculateAttendancePercentage(
                   member.id,
                   attendanceDocs
@@ -317,6 +296,14 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                     >
                       {formatAverageDisplay(avg, course)}
                     </td>
+
+                    {isWeighted && (
+                      <td className="py-3 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap text-slate-700">
+                        {summary.projectedScore !== null
+                          ? formatAverageDisplay(summary.projectedScore, course)
+                          : '—'}
+                      </td>
+                    )}
 
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                       {attPct !== null ? `${attPct}%` : '—'}

@@ -41,6 +41,7 @@ export interface Course {
   name: string;
   section: string;
   institution: string;
+  institutionLogoUrl?: string;
   joinCode: string;
   gradeScale: GradingScale;
   gradeType?: GradeType;
@@ -80,6 +81,7 @@ export interface Activity {
   description: string;
   dueDate: string; // YYYY-MM-DD en hora local
   maxScore: number;
+  weightPercent?: number;
   status: ActivityStatus;
   createdAt: string;
 }
