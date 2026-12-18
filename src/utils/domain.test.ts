@@ -16,6 +16,8 @@ import {
   buildCsvWithBom,
   mapClientPointToNormalized,
   formatBytes,
+  chunkItemsForBatch,
+  MAX_FIRESTORE_BATCH_OPS,
 } from './gradingUtils';
 import {
   buildOriginalPagePath,
@@ -226,5 +228,22 @@ test('validateSupabaseUrl exige http:// o https:// y tolera espacios antes del t
     validateSupabaseUrl('ftp://xyz.supabase.co') || '',
     /VITE_SUPABASE_URL/
   );
+});
+
+test('chunkItemsForBatch respeta el límite de 450 operaciones por writeBatch', () => {
+  assert.equal(MAX_FIRESTORE_BATCH_OPS, 450);
+  assert.deepEqual(chunkItemsForBatch([]), []);
+
+  const refs = Array.from({ length: 905 }, (_, i) => `doc-${i}`);
+  const batches = chunkItemsForBatch(refs);
+  assert.equal(batches.length, 3);
+  assert.equal(batches[0].length, 450);
+  assert.equal(batches[1].length, 450);
+  assert.equal(batches[2].length, 5);
+  assert.equal(batches[2][4], 'doc-904');
+
+  // Incluso si se pasa un tamaño mayor a 450, queda acotado a 450
+  const capped = chunkItemsForBatch(refs, 600);
+  assert.equal(capped[0].length, 450);
 });
 

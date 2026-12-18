@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
+import type { Unsubscribe } from 'firebase/firestore';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -9,6 +10,7 @@ import {
   LogOut,
   Plus,
   School,
+  Heart,
 } from 'lucide-react';
 import {
   auth,
@@ -25,8 +27,11 @@ import {
 import {
   addManualMember,
   createCourse,
+  deleteCourseAndSubcollections,
+  deleteStudentEnrollment,
   getUserProfile,
   joinCourseByCode,
+  leaveCourseAsStudent,
   saveAttendanceDayRecords,
   saveCourseActivity,
   subscribeActivitySubmissions,
@@ -61,6 +66,7 @@ import { NotebookCorrectionEditor } from './components/NotebookCorrectionEditor'
 import { GradebookView } from './components/GradebookView';
 import { SettingsView } from './components/SettingsView';
 import { StudentPortalView } from './components/StudentPortalView';
+import { SupportModal } from './components/SupportModal';
 
 const TEACHER_NAV: Array<{
   id: TeacherSection;
@@ -113,9 +119,21 @@ export default function App() {
   const [studentCoursesMap, setStudentCoursesMap] = useState<
     Record<string, Course>
   >({});
+  const [deletedStudentCourseIds, setDeletedStudentCourseIds] = useState<
+    string[]
+  >([]);
   const [selectedStudentCourseId, setSelectedStudentCourseId] = useState<
     string | null
   >(null);
+
+  // Refs para desuscribir listeners síncronamente antes de eliminar/salirse de un salón
+  const teacherCourseUnsubsRef = useRef<Unsubscribe[]>([]);
+  const teacherSubUnsubsRef = useRef<Unsubscribe[]>([]);
+  const deletingCourseIdRef = useRef<string | null>(null);
+  const [deletingCourseId, setDeletingCourseId] = useState<string | null>(null);
+
+  const studentCourseUnsubsRef = useRef<Record<string, Unsubscribe>>({});
+  const leavingStudentCourseIdsRef = useRef<Set<string>>(new Set());
 
   // Navegación y modales
   const [teacherSection, setTeacherSection] = useState<TeacherSection>('inicio');
@@ -127,6 +145,7 @@ export default function App() {
   const [editingSubmission, setEditingSubmission] = useState<Submission | null>(
     null
   );
+  const [showSupportModal, setShowSupportModal] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   // Campos modal nuevo salón
@@ -172,6 +191,7 @@ export default function App() {
         setSelectedCourseId(null);
         setEnrolledCourseIds([]);
         setStudentCoursesMap({});
+        setDeletedStudentCourseIds([]);
         setAuthReady(true);
         return;
       }
@@ -223,11 +243,14 @@ export default function App() {
       return subscribeTeacherCourses(
         profile.uid,
         (courses) => {
-          setTeacherCourses(courses);
+          const filtered = courses.filter(
+            (c) => c.id !== deletingCourseIdRef.current
+          );
+          setTeacherCourses(filtered);
           setCoursesLoaded(true);
           setSelectedCourseId((prev) => {
-            if (prev && courses.some((c) => c.id === prev)) return prev;
-            return courses[0]?.id || null;
+            if (prev && filtered.some((c) => c.id === prev)) return prev;
+            return filtered[0]?.id || null;
           });
         },
         (err) => {
@@ -240,10 +263,16 @@ export default function App() {
     return subscribeStudentEnrollments(
       profile.uid,
       (ids) => {
-        setEnrolledCourseIds(ids);
+        const filteredIds = ids.filter(
+          (id) => !leavingStudentCourseIdsRef.current.has(id)
+        );
+        setEnrolledCourseIds(filteredIds);
+        setDeletedStudentCourseIds((prev) =>
+          prev.filter((id) => filteredIds.includes(id))
+        );
         setSelectedStudentCourseId((prev) => {
-          if (prev && ids.includes(prev)) return prev;
-          return ids[0] || null;
+          if (prev && filteredIds.includes(prev)) return prev;
+          return filteredIds[0] || null;
         });
       },
       (err) => notify('error', `Error cargando inscripciones: ${err.message}`)
@@ -253,30 +282,49 @@ export default function App() {
   // Para estudiantes: escuchar los documentos Course de sus inscripciones
   const enrolledIdsKey = enrolledCourseIds.join(',');
   useEffect(() => {
+    Object.values(studentCourseUnsubsRef.current).forEach((fn) => fn());
+    studentCourseUnsubsRef.current = {};
+
     if (!profile || profile.role !== 'student' || enrolledCourseIds.length === 0) {
       setStudentCoursesMap({});
+      setDeletedStudentCourseIds([]);
       return;
     }
 
-    const unsubs = enrolledCourseIds.map((cid) =>
-      subscribeCourseDoc(
+    const activeSubscriptions: Record<string, Unsubscribe> = {};
+    for (const cid of enrolledCourseIds) {
+      if (leavingStudentCourseIdsRef.current.has(cid)) continue;
+      activeSubscriptions[cid] = subscribeCourseDoc(
         cid,
         (course) => {
-          setStudentCoursesMap((prev) => {
-            const next = { ...prev };
-            if (course) next[cid] = course;
-            else delete next[cid];
-            return next;
-          });
+          if (course) {
+            setStudentCoursesMap((prev) => ({ ...prev, [cid]: course }));
+            setDeletedStudentCourseIds((prev) =>
+              prev.filter((id) => id !== cid)
+            );
+          } else {
+            setStudentCoursesMap((prev) => {
+              const next = { ...prev };
+              delete next[cid];
+              return next;
+            });
+            if (!leavingStudentCourseIdsRef.current.has(cid)) {
+              setDeletedStudentCourseIds((prev) =>
+                prev.includes(cid) ? prev : [...prev, cid]
+              );
+            }
+          }
         },
         (err) => {
           notify('error', `Error cargando salón: ${err.message}`);
         }
-      )
-    );
+      );
+    }
+    studentCourseUnsubsRef.current = activeSubscriptions;
 
     return () => {
-      unsubs.forEach((fn) => fn());
+      Object.values(studentCourseUnsubsRef.current).forEach((fn) => fn());
+      studentCourseUnsubsRef.current = {};
     };
   }, [profile?.uid, profile?.role, enrolledIdsKey]);
 
@@ -284,8 +332,23 @@ export default function App() {
   const activeCourse =
     teacherCourses.find((c) => c.id === selectedCourseId) || null;
 
+  const unsubscribeTeacherCourseListeners = useCallback(() => {
+    teacherCourseUnsubsRef.current.forEach((fn) => fn());
+    teacherCourseUnsubsRef.current = [];
+    teacherSubUnsubsRef.current.forEach((fn) => fn());
+    teacherSubUnsubsRef.current = [];
+  }, []);
+
   useEffect(() => {
-    if (!profile || profile.role !== 'teacher' || !activeCourse) {
+    teacherCourseUnsubsRef.current.forEach((fn) => fn());
+    teacherCourseUnsubsRef.current = [];
+
+    if (
+      !profile ||
+      profile.role !== 'teacher' ||
+      !activeCourse ||
+      activeCourse.id === deletingCourseId
+    ) {
       setMembers([]);
       setAttendanceDocs([]);
       setActivities([]);
@@ -300,20 +363,25 @@ export default function App() {
     );
     const unsubActs = subscribeCourseActivities(activeCourse.id, setActivities);
 
+    teacherCourseUnsubsRef.current = [unsubMembers, unsubAtt, unsubActs];
+
     return () => {
-      unsubMembers();
-      unsubAtt();
-      unsubActs();
+      teacherCourseUnsubsRef.current.forEach((fn) => fn());
+      teacherCourseUnsubsRef.current = [];
     };
-  }, [profile?.uid, profile?.role, activeCourse?.id]);
+  }, [profile?.uid, profile?.role, activeCourse?.id, deletingCourseId]);
 
   // Para docentes: escuchar entregas en tiempo real de todas las actividades del salón activo
   const teacherActivityIdsKey = activities.map((a) => a.id).join(',');
   useEffect(() => {
+    teacherSubUnsubsRef.current.forEach((fn) => fn());
+    teacherSubUnsubsRef.current = [];
+
     if (
       !profile ||
       profile.role !== 'teacher' ||
       !activeCourse ||
+      activeCourse.id === deletingCourseId ||
       activities.length === 0
     ) {
       setSubmissionsByActivity({});
@@ -328,11 +396,19 @@ export default function App() {
         }));
       })
     );
+    teacherSubUnsubsRef.current = unsubs;
 
     return () => {
-      unsubs.forEach((fn) => fn());
+      teacherSubUnsubsRef.current.forEach((fn) => fn());
+      teacherSubUnsubsRef.current = [];
     };
-  }, [profile?.uid, profile?.role, activeCourse?.id, teacherActivityIdsKey]);
+  }, [
+    profile?.uid,
+    profile?.role,
+    activeCourse?.id,
+    deletingCourseId,
+    teacherActivityIdsKey,
+  ]);
 
   const allSubmissions = useMemo(
     () => Object.values(submissionsByActivity).flat(),
@@ -389,6 +465,109 @@ export default function App() {
       );
     } finally {
       setCreatingCourse(false);
+    }
+  };
+
+  const handleDeleteCourse = async (courseToDelete: Course) => {
+    // 1. Cancelar listeners activos de este salón y limpiar el salón seleccionado
+    unsubscribeTeacherCourseListeners();
+    deletingCourseIdRef.current = courseToDelete.id;
+    setDeletingCourseId(courseToDelete.id);
+
+    setEditingSubmission(null);
+    setSelectedActivityId(null);
+    setMembers([]);
+    setAttendanceDocs([]);
+    setActivities([]);
+    setSubmissionsByActivity({});
+
+    const nextCourseId =
+      teacherCourses.find((c) => c.id !== courseToDelete.id)?.id || null;
+    if (selectedCourseId === courseToDelete.id) {
+      setSelectedCourseId(nextCourseId);
+    }
+    setTeacherSection('inicio');
+
+    try {
+      await deleteCourseAndSubcollections(
+        courseToDelete.id,
+        courseToDelete.joinCode
+      );
+      setTeacherCourses((prev) =>
+        prev.filter((c) => c.id !== courseToDelete.id)
+      );
+      notify(
+        'success',
+        `Salón "${courseToDelete.name}" eliminado definitivamente.`
+      );
+    } catch (err) {
+      setSelectedCourseId((prev) => prev ?? courseToDelete.id);
+      notify(
+        'error',
+        err instanceof Error
+          ? `No se pudo eliminar el salón: ${err.message}`
+          : 'No se pudo eliminar el salón.'
+      );
+      throw err;
+    } finally {
+      deletingCourseIdRef.current = null;
+      setDeletingCourseId(null);
+    }
+  };
+
+  const handleLeaveCourse = async (courseId: string) => {
+    if (!profile) return;
+    // 1. Desuscribir listener del documento courses/{courseId} y quitar de la vista activa
+    leavingStudentCourseIdsRef.current.add(courseId);
+    studentCourseUnsubsRef.current[courseId]?.();
+    delete studentCourseUnsubsRef.current[courseId];
+
+    setStudentCoursesMap((prev) => {
+      const next = { ...prev };
+      delete next[courseId];
+      return next;
+    });
+    setDeletedStudentCourseIds((prev) => prev.filter((id) => id !== courseId));
+    if (selectedStudentCourseId === courseId) {
+      const remaining = enrolledCourseIds
+        .filter((id) => id !== courseId && Boolean(studentCoursesMap[id]))
+        .slice(0, 1)[0];
+      setSelectedStudentCourseId(remaining || null);
+    }
+
+    try {
+      await leaveCourseAsStudent(courseId, profile.uid);
+      setEnrolledCourseIds((prev) => prev.filter((id) => id !== courseId));
+      notify('info', 'Saliste del salón.');
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? `No pudiste salir del salón: ${err.message}`
+          : 'No pudiste salir del salón.'
+      );
+      throw err;
+    } finally {
+      leavingStudentCourseIdsRef.current.delete(courseId);
+    }
+  };
+
+  const handleRemoveDeletedCourse = async (courseId: string) => {
+    if (!profile) return;
+    studentCourseUnsubsRef.current[courseId]?.();
+    delete studentCourseUnsubsRef.current[courseId];
+    try {
+      await deleteStudentEnrollment(profile.uid, courseId);
+      setDeletedStudentCourseIds((prev) => prev.filter((id) => id !== courseId));
+      setEnrolledCourseIds((prev) => prev.filter((id) => id !== courseId));
+      notify('info', 'Salón quitado de tu lista.');
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? `No se pudo quitar de tu lista: ${err.message}`
+          : 'No se pudo quitar de tu lista.'
+      );
     }
   };
 
@@ -451,6 +630,11 @@ export default function App() {
           initialJoinCode={initialJoinCode}
           onAuthenticated={(p) => setProfile(p)}
           onNotify={notify}
+          onOpenSupport={() => setShowSupportModal(true)}
+        />
+        <SupportModal
+          isOpen={showSupportModal}
+          onClose={() => setShowSupportModal(false)}
         />
       </>
     );
@@ -558,7 +742,7 @@ export default function App() {
               Cargando tus salones...
             </main>
           ) : teacherCourses.length === 0 || !activeCourse ? (
-            <main className="flex-1 flex items-center justify-center p-6">
+            <main className="flex-1 flex flex-col items-center justify-center p-6 gap-6">
               <section className="bg-white border border-slate-200 rounded-2xl p-8 max-w-md w-full text-center space-y-4">
                 <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center mx-auto">
                   <School className="w-6 h-6" />
@@ -581,6 +765,15 @@ export default function App() {
                   <span>Crear mi primer salón</span>
                 </button>
               </section>
+
+              <button
+                type="button"
+                onClick={() => setShowSupportModal(true)}
+                className="no-print min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-indigo-700 hover:bg-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Heart className="w-3.5 h-3.5" />
+                <span>Apoyar proyecto</span>
+              </button>
             </main>
           ) : (
             <div className="flex-1 flex">
@@ -620,11 +813,22 @@ export default function App() {
                   })}
                 </nav>
 
-                <div className="pt-4 border-t border-slate-100 space-y-1 text-[11px] text-slate-500">
-                  <p className="font-semibold text-slate-700 truncate">
-                    {profile.name}
-                  </p>
-                  <p className="truncate">{profile.email}</p>
+                <div className="pt-4 border-t border-slate-100 space-y-3 text-[11px] text-slate-500">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-700 truncate">
+                      {profile.name}
+                    </p>
+                    <p className="truncate">{profile.email}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowSupportModal(true)}
+                    className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors flex items-center gap-2 cursor-pointer"
+                  >
+                    <Heart className="w-3.5 h-3.5 shrink-0" />
+                    <span>Apoyar proyecto</span>
+                  </button>
                 </div>
               </aside>
 
@@ -739,9 +943,21 @@ export default function App() {
                       toggleMemberActive(activeCourse.id, memberId, active)
                     }
                     onOpenNewCourseModal={() => setShowCreateCourseModal(true)}
+                    onDeleteCourse={handleDeleteCourse}
                     onNotify={notify}
                   />
                 )}
+
+                <div className="no-print lg:hidden pt-4 border-t border-slate-200/70 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowSupportModal(true)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-indigo-700 hover:bg-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Heart className="w-3.5 h-3.5" />
+                    <span>Apoyar proyecto</span>
+                  </button>
+                </div>
               </main>
 
               <nav
@@ -782,11 +998,25 @@ export default function App() {
             <StudentPortalView
               profile={profile}
               courses={studentCourses}
+              deletedCourseIds={deletedStudentCourseIds}
               selectedCourseId={selectedStudentCourseId}
               onSelectCourse={(cid) => setSelectedStudentCourseId(cid)}
+              onLeaveCourse={handleLeaveCourse}
+              onRemoveDeletedCourse={handleRemoveDeletedCourse}
               initialJoinCode={initialJoinCode}
               onNotify={notify}
             />
+
+            <footer className="no-print mt-8 pt-4 border-t border-slate-200/70 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowSupportModal(true)}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-indigo-700 hover:bg-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Heart className="w-3.5 h-3.5" />
+                <span>Apoyar proyecto</span>
+              </button>
+            </footer>
           </main>
         )}
       </div>
@@ -948,6 +1178,12 @@ export default function App() {
           onNotify={notify}
         />
       )}
+
+      {/* Modal opcional de agradecimiento y sugerencias */}
+      <SupportModal
+        isOpen={showSupportModal}
+        onClose={() => setShowSupportModal(false)}
+      />
     </div>
   );
 }

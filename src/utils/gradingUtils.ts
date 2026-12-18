@@ -180,3 +180,18 @@ export function buildCourseInviteUrl(origin: string, joinCode: string): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   return `${cleanOrigin}/?join=${encodeURIComponent(joinCode.trim().toUpperCase())}`;
 }
+
+export const MAX_FIRESTORE_BATCH_OPS = 450;
+
+export function chunkItemsForBatch<T>(
+  items: T[],
+  maxBatchSize: number = MAX_FIRESTORE_BATCH_OPS
+): T[][] {
+  if (items.length === 0) return [];
+  const size = Math.max(1, Math.min(maxBatchSize, MAX_FIRESTORE_BATCH_OPS));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}

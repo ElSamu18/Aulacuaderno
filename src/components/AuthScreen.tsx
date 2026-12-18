@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Camera,
   ClipboardCheck,
+  Heart,
 } from 'lucide-react';
 import { auth } from '../services/firebase';
 import {
@@ -28,6 +29,7 @@ interface AuthScreenProps {
   initialJoinCode?: string;
   onAuthenticated: (profile: UserProfile) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
+  onOpenSupport?: () => void;
 }
 
 type AuthMode = 'login' | 'register' | 'reset';
@@ -62,6 +64,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   initialJoinCode = '',
   onAuthenticated,
   onNotify,
+  onOpenSupport,
 }) => {
   const [mode, setMode] = useState<AuthMode>(
     initialJoinCode ? 'register' : 'login'
@@ -508,6 +511,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </section>
         </div>
       </div>
+
+      {onOpenSupport && (
+        <footer className="max-w-5xl w-full mx-auto mt-8 pt-4 flex justify-center">
+          <button
+            type="button"
+            onClick={onOpenSupport}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-indigo-700 hover:bg-white/80 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Heart className="w-3.5 h-3.5" />
+            <span>Apoyar proyecto</span>
+          </button>
+        </footer>
+      )}
     </div>
   );
 };

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -11,9 +12,11 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { removeCourseFilesInSupabase } from './supabaseStorageService';
 import type {
   Activity,
   AttendanceDoc,
@@ -24,7 +27,11 @@ import type {
   Submission,
   UserProfile,
 } from '../types';
-import { generateJoinCode } from '../utils/gradingUtils';
+import {
+  chunkItemsForBatch,
+  generateJoinCode,
+  MAX_FIRESTORE_BATCH_OPS,
+} from '../utils/gradingUtils';
 
 export enum OperationType {
   CREATE = 'create',
@@ -208,6 +215,132 @@ export async function updateCourseSettings(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+async function deleteDocRefsInBatches(refs: DocumentReference[]): Promise<void> {
+  const database = requireDb();
+  const chunks = chunkItemsForBatch(refs, MAX_FIRESTORE_BATCH_OPS);
+  for (const chunk of chunks) {
+    const batch = writeBatch(database);
+    for (const ref of chunk) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Elimina un salón completo respetando firestore.rules:
+ * 1. Subcolecciones en lotes <= 450 mientras courses/{courseId} sigue existiendo:
+ *    submissions -> activities -> attendance -> members
+ * 2. courseCodes/{joinCode} si existe
+ * 3. courses/{courseId}
+ * 4. Limpieza secundaria no bloqueante en Supabase Storage bajo courses/{courseId}/
+ * No intenta borrar users/{studentUid}/enrollments/{courseId}.
+ */
+export async function deleteCourseAndSubcollections(
+  courseId: string,
+  joinCode?: string
+): Promise<void> {
+  const database = requireDb();
+  const path = `courses/${courseId}`;
+
+  try {
+    const activitiesSnap = await getDocs(
+      collection(database, 'courses', courseId, 'activities')
+    );
+
+    const submissionRefs: DocumentReference[] = [];
+    for (const actDoc of activitiesSnap.docs) {
+      const subsSnap = await getDocs(
+        collection(
+          database,
+          'courses',
+          courseId,
+          'activities',
+          actDoc.id,
+          'submissions'
+        )
+      );
+      for (const subDoc of subsSnap.docs) {
+        submissionRefs.push(subDoc.ref);
+      }
+    }
+
+    const activityRefs = activitiesSnap.docs.map((d) => d.ref);
+
+    const attendanceSnap = await getDocs(
+      collection(database, 'courses', courseId, 'attendance')
+    );
+    const attendanceRefs = attendanceSnap.docs.map((d) => d.ref);
+
+    const membersSnap = await getDocs(
+      collection(database, 'courses', courseId, 'members')
+    );
+    const memberRefs = membersSnap.docs.map((d) => d.ref);
+
+    await deleteDocRefsInBatches(submissionRefs);
+    await deleteDocRefsInBatches(activityRefs);
+    await deleteDocRefsInBatches(attendanceRefs);
+    await deleteDocRefsInBatches(memberRefs);
+
+    const normalizedCode = (joinCode || '').trim().toUpperCase();
+    if (normalizedCode) {
+      const codeRef = doc(database, 'courseCodes', normalizedCode);
+      const codeSnap = await getDoc(codeRef);
+      if (codeSnap.exists()) {
+        await deleteDoc(codeRef);
+      }
+    }
+
+    await deleteDoc(doc(database, 'courses', courseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  try {
+    await removeCourseFilesInSupabase(courseId);
+  } catch (storageErr) {
+    console.warn('No se pudieron limpiar archivos de Storage del salón:', storageErr);
+  }
+}
+
+/**
+ * Permite a un estudiante salirse de un salón borrando únicamente:
+ * - courses/{courseId}/members/{studentUid}
+ * - users/{studentUid}/enrollments/{courseId}
+ * Conserva las entregas (submissions) en el historial del docente.
+ */
+export async function leaveCourseAsStudent(
+  courseId: string,
+  studentUid: string
+): Promise<void> {
+  const database = requireDb();
+  const path = `courses/${courseId}/members/${studentUid}`;
+  try {
+    const batch = writeBatch(database);
+    batch.delete(doc(database, 'courses', courseId, 'members', studentUid));
+    batch.delete(doc(database, 'users', studentUid, 'enrollments', courseId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Elimina únicamente la inscripción local del estudiante (por ejemplo, cuando el salón fue borrado por el docente).
+ */
+export async function deleteStudentEnrollment(
+  studentUid: string,
+  courseId: string
+): Promise<void> {
+  const database = requireDb();
+  const path = `users/${studentUid}/enrollments/${courseId}`;
+  try {
+    await deleteDoc(doc(database, 'users', studentUid, 'enrollments', courseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

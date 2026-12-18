@@ -7,6 +7,8 @@ import {
   Copy,
   Share2,
   Plus,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   Course,
@@ -35,6 +37,7 @@ interface SettingsViewProps {
   onAddManualMember: (name: string, idCode?: string) => Promise<void>;
   onToggleMemberActive: (memberId: string, active: boolean) => Promise<void>;
   onOpenNewCourseModal: () => void;
+  onDeleteCourse: (course: Course) => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -46,6 +49,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onAddManualMember,
   onToggleMemberActive,
   onOpenNewCourseModal,
+  onDeleteCourse,
   onNotify,
 }) => {
   const [name, setName] = useState(course.name);
@@ -66,6 +70,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [studentError, setStudentError] = useState('');
   const [addingMember, setAddingMember] = useState(false);
 
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletingCourse, setDeletingCourse] = useState(false);
+
   useEffect(() => {
     setName(course.name);
     setSection(course.section);
@@ -73,7 +80,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTeacherName(course.teacherName || profile.name);
     setGradeScale(course.gradeScale);
     setPassingGrade(String(course.passingGrade));
+    setShowDeleteModal(false);
   }, [course, profile.name]);
+
+  useEffect(() => {
+    if (!showDeleteModal || deletingCourse) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDeleteModal(false);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [showDeleteModal, deletingCourse]);
 
   const handleScaleChange = (nextScale: GradingScale) => {
     setGradeScale(nextScale);
@@ -161,6 +178,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onNotify('success', 'Enlace e invitación copiados para WhatsApp.');
     } catch {
       onNotify('info', inviteUrl);
+    }
+  };
+
+  const handleConfirmDeleteCourse = async () => {
+    setDeletingCourse(true);
+    try {
+      await onDeleteCourse(course);
+      setShowDeleteModal(false);
+    } catch {
+      // El controlador en App.tsx muestra el aviso correspondiente
+    } finally {
+      setDeletingCourse(false);
     }
   };
 
@@ -477,6 +506,90 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </ul>
         )}
       </section>
+
+      {/* Zona discreta de eliminación del salón */}
+      <section className="bg-white border border-red-200/80 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-sm font-display font-bold text-red-800">
+            Eliminar este salón
+          </h2>
+          <p className="text-xs text-slate-600">
+            Borra permanentemente este salón, su código de acceso, asistencia,
+            actividades y entregas registradas.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowDeleteModal(true)}
+          className="min-h-[44px] px-4 py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>Eliminar salón</span>
+        </button>
+      </section>
+
+      {/* Modal de confirmación para eliminar salón */}
+      {showDeleteModal && (
+        <div
+          className="fixed inset-0 z-60 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-course-modal-title"
+          onClick={() => {
+            if (!deletingCourse) setShowDeleteModal(false);
+          }}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 p-6 space-y-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5 min-w-0">
+                <h2
+                  id="delete-course-modal-title"
+                  className="text-base sm:text-lg font-display font-bold text-slate-900 leading-snug"
+                >
+                  ¿Eliminar el salón “{course.name}
+                  {course.section ? ` — ${course.section}` : ''}”?
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Se eliminarán de forma definitiva el salón, su código de acceso (
+                  <span className="font-mono font-semibold">{course.joinCode}</span>
+                  ), los registros de asistencia, las actividades y todas las
+                  entregas asociadas.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingCourse}
+                onClick={() => setShowDeleteModal(false)}
+                className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingCourse}
+                onClick={handleConfirmDeleteCourse}
+                className="min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>
+                  {deletingCourse
+                    ? 'Eliminando...'
+                    : 'Eliminar definitivamente'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

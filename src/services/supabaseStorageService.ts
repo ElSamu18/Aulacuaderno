@@ -219,6 +219,56 @@ export async function removeSubmissionFilesInSupabase(
 }
 
 /**
+ * Intento secundario no bloqueante para limpiar archivos bajo courses/{courseId}/
+ * al eliminar un salón completo. Nunca lanza errores ni bloquea la eliminación en Firestore.
+ */
+export async function removeCourseFilesInSupabase(courseId: string): Promise<void> {
+  if (!supabase || !courseId) return;
+
+  const collectedPaths: string[] = [];
+  const collectRecursive = async (prefix: string, depth: number): Promise<void> => {
+    if (depth > 4) return;
+    let offset = 0;
+    const pageSize = 100;
+
+    while (true) {
+      const { data, error } = await supabase.storage
+        .from(CUADERNOS_BUCKET)
+        .list(prefix, { limit: pageSize, offset });
+
+      if (error || !data || data.length === 0) break;
+
+      for (const item of data) {
+        if (!item.name) continue;
+        const fullPath = `${prefix}/${item.name}`;
+        // En Supabase Storage, las carpetas virtuales suelen tener id === null
+        if (item.id === null) {
+          await collectRecursive(fullPath, depth + 1);
+        } else {
+          collectedPaths.push(fullPath);
+        }
+      }
+
+      if (data.length < pageSize) break;
+      offset += pageSize;
+    }
+  };
+
+  try {
+    await collectRecursive(`courses/${courseId}`, 0);
+    for (let i = 0; i < collectedPaths.length; i += 100) {
+      const chunk = collectedPaths.slice(i, i + 100);
+      await supabase.storage.from(CUADERNOS_BUCKET).remove(chunk);
+    }
+  } catch (err) {
+    console.warn(
+      'Limpieza secundaria en Supabase Storage omitida o incompleta:',
+      err
+    );
+  }
+}
+
+/**
  * Sube entre 1 y 3 fotos originales comprimidas al bucket "cuadernos"
  * y limpia páginas sobrantes si el estudiante redujo la cantidad de fotos.
  */

@@ -109,7 +109,7 @@ service cloud.firestore {
     match /courses/{courseId} {
       allow list: if isSignedIn() && resource.data.teacherId == request.auth.uid;
       allow get: if isSignedIn()
-        && (resource.data.teacherId == request.auth.uid || isCourseMember(courseId));
+        && (resource == null || resource.data.teacherId == request.auth.uid || isCourseMember(courseId));
       allow create: if isSignedIn()
         && isValidId(courseId)
         && isValidCoursePayload(request.resource.data)
@@ -148,7 +148,8 @@ service cloud.firestore {
             && request.resource.data.active == resource.data.active
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'joinedAt'])
           );
-        allow delete: if isCourseTeacher(courseId);
+        allow delete: if isCourseTeacher(courseId)
+          || (isSignedIn() && (memberId == request.auth.uid || (resource != null && resource.data.studentUid == request.auth.uid)));
       }
 
       // Asistencia diaria (solo docente escribe; miembros del salón solo leen)

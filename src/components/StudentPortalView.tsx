@@ -12,7 +12,10 @@ import {
   Eye,
   KeyRound,
   RefreshCw,
+  LogOut,
+  AlertCircle,
 } from 'lucide-react';
+import type { Unsubscribe } from 'firebase/firestore';
 import type {
   Activity,
   AttendanceDoc,
@@ -52,8 +55,11 @@ import {
 interface StudentPortalViewProps {
   profile: UserProfile;
   courses: Course[];
+  deletedCourseIds: string[];
   selectedCourseId: string | null;
   onSelectCourse: (courseId: string) => void;
+  onLeaveCourse: (courseId: string) => Promise<void>;
+  onRemoveDeletedCourse: (courseId: string) => Promise<void>;
   initialJoinCode?: string;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -63,8 +69,11 @@ type StudentTab = 'pendientes' | 'revision' | 'corregidas';
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   profile,
   courses,
+  deletedCourseIds,
   selectedCourseId,
   onSelectCourse,
+  onLeaveCourse,
+  onRemoveDeletedCourse,
   initialJoinCode = '',
   onNotify,
 }) => {
@@ -102,12 +111,42 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const courseListenersRef = useRef<Unsubscribe[]>([]);
+  const submissionListenersRef = useRef<Unsubscribe[]>([]);
+
+  const [courseToLeave, setCourseToLeave] = useState<Course | null>(null);
+  const [leavingCourse, setLeavingCourse] = useState(false);
+  const [removingDeletedId, setRemovingDeletedId] = useState<string | null>(
+    null
+  );
 
   const activeCourse =
     courses.find((c) => c.id === selectedCourseId) || courses[0] || null;
 
+  const unsubscribeCourseDataListeners = () => {
+    courseListenersRef.current.forEach((fn) => fn());
+    courseListenersRef.current = [];
+    submissionListenersRef.current.forEach((fn) => fn());
+    submissionListenersRef.current = [];
+  };
+
+  useEffect(() => {
+    setSelectedActivityId(null);
+  }, [activeCourse?.id]);
+
+  useEffect(() => {
+    if (!courseToLeave || leavingCourse) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCourseToLeave(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [courseToLeave, leavingCourse]);
+
   // Suscripción en tiempo real a actividades y asistencia del salón activo
   useEffect(() => {
+    unsubscribeCourseDataListeners();
+
     if (!activeCourse) {
       setActivities([]);
       setAttendanceDocs([]);
@@ -134,15 +173,20 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       }
     );
 
+    courseListenersRef.current = [unsubActs, unsubAtt];
+
     return () => {
-      unsubActs();
-      unsubAtt();
+      courseListenersRef.current.forEach((fn) => fn());
+      courseListenersRef.current = [];
     };
   }, [activeCourse?.id]);
 
   // Suscripción en tiempo real a las entregas propias del estudiante por actividad
   const activityIdsKey = activities.map((a) => a.id).join(',');
   useEffect(() => {
+    submissionListenersRef.current.forEach((fn) => fn());
+    submissionListenersRef.current = [];
+
     if (!activeCourse || activities.length === 0) {
       setSubmissionsByAct({});
       return;
@@ -170,8 +214,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       )
     );
 
+    submissionListenersRef.current = unsubs;
+
     return () => {
-      unsubs.forEach((fn) => fn());
+      submissionListenersRef.current.forEach((fn) => fn());
+      submissionListenersRef.current = [];
     };
   }, [activeCourse?.id, profile.uid, activityIdsKey]);
 
@@ -243,10 +290,74 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     }
   };
 
-  // Estado vacío si aún no está inscrito en ningún salón
+  const handleRemoveDeletedCourse = async (courseId: string) => {
+    setRemovingDeletedId(courseId);
+    try {
+      await onRemoveDeletedCourse(courseId);
+    } finally {
+      setRemovingDeletedId(null);
+    }
+  };
+
+  const handleConfirmLeaveCourse = async () => {
+    if (!courseToLeave) return;
+    const leavingId = courseToLeave.id;
+    setLeavingCourse(true);
+    // 1. Cancelar listeners activos del salón antes de perder membresía
+    unsubscribeCourseDataListeners();
+    setActivities([]);
+    setAttendanceDocs([]);
+    setSubmissionsByAct({});
+    setSelectedActivityId(null);
+    try {
+      await onLeaveCourse(leavingId);
+      setCourseToLeave(null);
+    } catch {
+      // El controlador en App.tsx muestra el aviso correspondiente
+    } finally {
+      setLeavingCourse(false);
+    }
+  };
+
+  const deletedCoursesNotice =
+    deletedCourseIds.length > 0 ? (
+      <div className="space-y-3">
+        {deletedCourseIds.map((cid) => (
+          <div
+            key={cid}
+            className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-slate-900">
+                  Este salón fue eliminado por el docente
+                </p>
+                <p className="text-xs text-slate-600">
+                  Ya no está disponible para nuevas entregas ni asistencia.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={removingDeletedId === cid}
+              onClick={() => handleRemoveDeletedCourse(cid)}
+              className="min-h-[40px] px-4 py-2 bg-white hover:bg-amber-100/70 disabled:opacity-60 border border-amber-300 text-amber-900 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {removingDeletedId === cid
+                ? 'Quitando...'
+                : 'Quitar de mi lista'}
+            </button>
+          </div>
+        ))}
+      </div>
+    ) : null;
+
+  // Estado vacío si aún no está inscrito en ningún salón activo
   if (!activeCourse) {
     return (
-      <div className="max-w-lg mx-auto py-8">
+      <div className="max-w-lg mx-auto py-8 space-y-4">
+        {deletedCoursesNotice}
         <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5 text-center">
           <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center mx-auto">
             <KeyRound className="w-6 h-6" />
@@ -907,6 +1018,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
+      {deletedCoursesNotice}
+
       {/* Encabezado simple del estudiante + cambio de salón o unirse a otro */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -938,9 +1051,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           </div>
         </div>
 
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           {courses.length > 1 ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label
                 htmlFor="student-course-select"
                 className="text-xs font-medium text-slate-600"
@@ -960,6 +1073,14 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => setCourseToLeave(activeCourse)}
+                className="min-h-[36px] px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Salir del salón</span>
+              </button>
             </div>
           ) : (
             <span className="text-xs text-slate-500 font-mono">
@@ -967,13 +1088,25 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowJoinForm((v) => !v)}
-            className="text-xs font-medium text-indigo-700 hover:underline cursor-pointer"
-          >
-            {showJoinForm ? 'Ocultar' : '+ Unirme a otro salón'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3 ml-auto">
+            {courses.length === 1 && (
+              <button
+                type="button"
+                onClick={() => setCourseToLeave(activeCourse)}
+                className="min-h-[36px] px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Salir del salón</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowJoinForm((v) => !v)}
+              className="min-h-[36px] px-2 py-1 text-xs font-medium text-indigo-700 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              {showJoinForm ? 'Ocultar' : '+ Unirme a otro salón'}
+            </button>
+          </div>
         </div>
 
         {showJoinForm && (
@@ -1196,6 +1329,65 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               );
             })
           )}
+        </div>
+      )}
+      {/* Modal de confirmación para salirse del salón */}
+      {courseToLeave && (
+        <div
+          className="fixed inset-0 z-60 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="leave-course-modal-title"
+          onClick={() => {
+            if (!leavingCourse) setCourseToLeave(null);
+          }}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 p-6 space-y-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-700 flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5 min-w-0">
+                <h2
+                  id="leave-course-modal-title"
+                  className="text-base sm:text-lg font-display font-bold text-slate-900 leading-snug"
+                >
+                  ¿Salir de “{courseToLeave.name}
+                  {courseToLeave.section ? ` — ${courseToLeave.section}` : ''}”?
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Dejarás de ver este salón en tu panel. Si necesitas volver a
+                  entrar más adelante, podrás hacerlo usando el código que te
+                  comparta tu docente.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={leavingCourse}
+                onClick={() => setCourseToLeave(null)}
+                className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={leavingCourse}
+                onClick={handleConfirmLeaveCourse}
+                className="min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>
+                  {leavingCourse ? 'Saliendo...' : 'Salir del salón'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
