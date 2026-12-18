@@ -50,13 +50,21 @@ import type {
   AttendanceEntry,
   Course,
   CourseMember,
-  GradingScale,
+  GradeType,
+  GradingScalePreset,
+  LiteralGrade,
   Submission,
   TeacherSection,
   ToastMessage,
   UserProfile,
 } from './types';
-import { getDefaultPassingGrade, getScaleMax } from './utils/gradingUtils';
+import {
+  GRADE_SCALE_PRESETS,
+  LITERAL_GRADES,
+  getPresetConfig,
+  literalToNumeric,
+  normalizeDecimalInput,
+} from './utils/gradingUtils';
 import { FirebaseConfigNotice } from './components/FirebaseConfigNotice';
 import { AuthScreen } from './components/AuthScreen';
 import { TeacherDashboard } from './components/TeacherDashboard';
@@ -152,8 +160,16 @@ export default function App() {
   const [newCourseName, setNewCourseName] = useState('');
   const [newCourseSection, setNewCourseSection] = useState('');
   const [newCourseInstitution, setNewCourseInstitution] = useState('');
-  const [newCourseScale, setNewCourseScale] = useState<GradingScale>('0-20');
+  const [newCoursePreset, setNewCoursePreset] =
+    useState<GradingScalePreset>('0-20');
+  const [newCourseGradeType, setNewCourseGradeType] =
+    useState<GradeType>('numeric');
+  const [newCourseMin, setNewCourseMin] = useState('0');
+  const [newCourseMax, setNewCourseMax] = useState('20');
   const [newCoursePassing, setNewCoursePassing] = useState('10');
+  const [newCoursePassingLiteral, setNewCoursePassingLiteral] =
+    useState<LiteralGrade>('C');
+  const [newCourseAllowDecimals, setNewCourseAllowDecimals] = useState(false);
   const [creatingCourse, setCreatingCourse] = useState(false);
   const [courseFormError, setCourseFormError] = useState('');
 
@@ -423,6 +439,32 @@ export default function App() {
     setTeacherSection('inicio');
   };
 
+  const handleNewCoursePresetChange = (presetId: GradingScalePreset) => {
+    const cfg = getPresetConfig(presetId);
+    setNewCoursePreset(presetId);
+    setNewCourseGradeType(cfg.gradeType);
+    setNewCourseMin(String(cfg.minScore));
+    setNewCourseMax(String(cfg.maxScore));
+    setNewCoursePassing(String(cfg.passingGrade));
+    setNewCoursePassingLiteral('C');
+    setNewCourseAllowDecimals(cfg.allowDecimals);
+    setCourseFormError('');
+  };
+
+  const resetCreateCourseForm = () => {
+    const cfg = getPresetConfig('0-20');
+    setNewCourseName('');
+    setNewCourseSection('');
+    setNewCoursePreset('0-20');
+    setNewCourseGradeType(cfg.gradeType);
+    setNewCourseMin(String(cfg.minScore));
+    setNewCourseMax(String(cfg.maxScore));
+    setNewCoursePassing(String(cfg.passingGrade));
+    setNewCoursePassingLiteral('C');
+    setNewCourseAllowDecimals(cfg.allowDecimals);
+    setCourseFormError('');
+  };
+
   const handleCreateCourseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
@@ -432,11 +474,67 @@ export default function App() {
       setCourseFormError('Ingresa el nombre del salón o grado.');
       return;
     }
-    const max = getScaleMax(newCourseScale);
-    const parsedPassing = Number(newCoursePassing);
-    if (Number.isNaN(parsedPassing) || parsedPassing < 1 || parsedPassing > max) {
-      setCourseFormError(`La nota mínima debe estar entre 1 y ${max}.`);
-      return;
+
+    let finalGradeScale = newCoursePreset as string;
+    let finalGradeType: GradeType = newCourseGradeType;
+    let finalMin = 0;
+    let finalMax = 20;
+    let finalPassing = 10;
+    let finalAllowDecimals = newCourseAllowDecimals;
+
+    if (newCoursePreset === 'A-E') {
+      finalGradeScale = 'A-E';
+      finalGradeType = 'literal';
+      finalMin = 1;
+      finalMax = 5;
+      finalPassing = literalToNumeric(newCoursePassingLiteral);
+      finalAllowDecimals = false;
+    } else {
+      const parsedMin = Number(normalizeDecimalInput(newCourseMin.trim()));
+      const parsedMax = Number(normalizeDecimalInput(newCourseMax.trim()));
+      const parsedPassing = Number(
+        normalizeDecimalInput(newCoursePassing.trim())
+      );
+
+      if (
+        Number.isNaN(parsedMin) ||
+        !Number.isFinite(parsedMin) ||
+        parsedMin < 0 ||
+        parsedMin > 1000
+      ) {
+        setCourseFormError('El puntaje mínimo debe estar entre 0 y 1000.');
+        return;
+      }
+      if (
+        Number.isNaN(parsedMax) ||
+        !Number.isFinite(parsedMax) ||
+        parsedMax <= 0 ||
+        parsedMax > 1000 ||
+        parsedMax <= parsedMin
+      ) {
+        setCourseFormError(
+          'El puntaje máximo debe ser mayor al mínimo y hasta 1000.'
+        );
+        return;
+      }
+      if (
+        Number.isNaN(parsedPassing) ||
+        !Number.isFinite(parsedPassing) ||
+        parsedPassing < parsedMin ||
+        parsedPassing > parsedMax
+      ) {
+        setCourseFormError(
+          `La nota aprobatoria debe estar entre ${parsedMin} y ${parsedMax}.`
+        );
+        return;
+      }
+
+      finalGradeType = 'numeric';
+      finalMin = Math.round(parsedMin * 100) / 100;
+      finalMax = Math.round(parsedMax * 100) / 100;
+      finalPassing = Math.round(parsedPassing * 100) / 100;
+      finalGradeScale =
+        newCoursePreset === 'custom' ? 'custom' : newCoursePreset;
     }
 
     setCreatingCourse(true);
@@ -446,15 +544,18 @@ export default function App() {
         section: newCourseSection.trim(),
         institution:
           newCourseInstitution.trim() || profile.institution || '',
-        gradeScale: newCourseScale,
-        passingGrade: parsedPassing,
+        gradeScale: finalGradeScale,
+        gradeType: finalGradeType,
+        minScore: finalMin,
+        maxScore: finalMax,
+        passingGrade: finalPassing,
+        allowDecimals: finalAllowDecimals,
         teacherId: profile.uid,
         teacherName: profile.name,
       });
       setSelectedCourseId(created.id);
       setShowCreateCourseModal(false);
-      setNewCourseName('');
-      setNewCourseSection('');
+      resetCreateCourseForm();
       notify(
         'success',
         `Salón creado. Código para alumnos: ${created.joinCode}`
@@ -1099,45 +1200,141 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="new-course-scale"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Escala de notas
-                  </label>
-                  <select
-                    id="new-course-scale"
-                    value={newCourseScale}
-                    onChange={(e) => {
-                      const next = e.target.value as GradingScale;
-                      setNewCourseScale(next);
-                      setNewCoursePassing(String(getDefaultPassingGrade(next)));
-                    }}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white"
-                  >
-                    <option value="0-20">0 – 20</option>
-                    <option value="0-100">0 – 100</option>
-                  </select>
+              <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="new-course-scale"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Escala de calificación
+                    </label>
+                    <select
+                      id="new-course-scale"
+                      value={newCoursePreset}
+                      onChange={(e) =>
+                        handleNewCoursePresetChange(
+                          e.target.value as GradingScalePreset
+                        )
+                      }
+                      className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    >
+                      {GRADE_SCALE_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {newCoursePreset === 'A-E' ? (
+                    <div>
+                      <label
+                        htmlFor="new-course-passing-literal"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Literal mínimo aprobatorio
+                      </label>
+                      <select
+                        id="new-course-passing-literal"
+                        value={newCoursePassingLiteral}
+                        onChange={(e) =>
+                          setNewCoursePassingLiteral(
+                            e.target.value as LiteralGrade
+                          )
+                        }
+                        className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      >
+                        {LITERAL_GRADES.map((g) => (
+                          <option key={g.label} value={g.label}>
+                            {g.label} ({g.value}) — {g.description}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label
+                        htmlFor="new-course-passing"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Nota aprobatoria
+                      </label>
+                      <input
+                        id="new-course-passing"
+                        type="text"
+                        inputMode="decimal"
+                        value={newCoursePassing}
+                        onChange={(e) =>
+                          setNewCoursePassing(
+                            normalizeDecimalInput(e.target.value)
+                          )
+                        }
+                        className="w-full min-h-[44px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      />
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <label
-                    htmlFor="new-course-passing"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Nota aprobatoria
+
+                {newCoursePreset === 'custom' && (
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label
+                        htmlFor="new-course-min"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Puntaje mínimo
+                      </label>
+                      <input
+                        id="new-course-min"
+                        type="text"
+                        inputMode="decimal"
+                        value={newCourseMin}
+                        onChange={(e) =>
+                          setNewCourseMin(normalizeDecimalInput(e.target.value))
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="new-course-max"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Puntaje máximo
+                      </label>
+                      <input
+                        id="new-course-max"
+                        type="text"
+                        inputMode="decimal"
+                        value={newCourseMax}
+                        onChange={(e) =>
+                          setNewCourseMax(normalizeDecimalInput(e.target.value))
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {newCoursePreset === 'A-E' ? (
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Escala literal de primaria: A=5, B=4, C=3, D=2, E=1 para el
+                    cálculo automático de promedios.
+                  </p>
+                ) : (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={newCourseAllowDecimals}
+                      onChange={(e) =>
+                        setNewCourseAllowDecimals(e.target.checked)
+                      }
+                      className="w-4 h-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-600"
+                    />
+                    <span>Permitir notas con decimales (ej. 3.5 o 17.5)</span>
                   </label>
-                  <input
-                    id="new-course-passing"
-                    type="number"
-                    min={1}
-                    max={getScaleMax(newCourseScale)}
-                    value={newCoursePassing}
-                    onChange={(e) => setNewCoursePassing(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl"
-                  />
-                </div>
+                )}
               </div>
 
               {courseFormError && (

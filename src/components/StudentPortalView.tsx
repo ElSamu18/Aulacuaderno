@@ -31,8 +31,12 @@ import {
 import {
   calculateAttendancePercentage,
   calculateStudentAverage,
+  formatAverageDisplay,
   formatBytes,
-  getScaleMax,
+  formatCourseScaleLabel,
+  formatSubmissionGrade,
+  isSubmissionPassing,
+  resolveCourseGrading,
 } from '../utils/gradingUtils';
 import {
   compressImageFile,
@@ -233,7 +237,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       { id: profile.uid, studentUid: profile.uid },
       activities,
       allSubmissions,
-      activeCourse.gradeScale
+      activeCourse
     );
   }, [profile.uid, activities, allSubmissions, activeCourse]);
 
@@ -403,7 +407,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     );
   }
 
-  const scaleMax = getScaleMax(activeCourse.gradeScale);
+  const grading = resolveCourseGrading(activeCourse);
+  const scaleLabel = formatCourseScaleLabel(activeCourse);
 
   const clearDraftUrls = (pages: DraftUploadPage[]) => {
     pages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
@@ -610,7 +615,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <span aria-hidden="true">·</span>
             <span>Vence {formatDateKeyNumeric(selectedActivity.dueDate)}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{selectedActivity.maxScore} pts</span>
+            <span className="font-mono">
+              {grading.gradeType === 'literal'
+                ? 'Escala A–E'
+                : `${selectedActivity.maxScore} pts`}
+            </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-900">
             {selectedActivity.title}
@@ -628,24 +637,33 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <p className="text-xs font-medium text-slate-500">
-                  Calificación obtenida
+                  Calificación obtenida ({scaleLabel})
                 </p>
                 <div className="flex items-baseline gap-2">
                   <span
                     className={`text-4xl font-display font-extrabold tabular-nums ${
-                      ((existingSubmission.grade ?? 0) /
-                        selectedActivity.maxScore) *
-                        scaleMax >=
-                      activeCourse.passingGrade
+                      isSubmissionPassing(
+                        existingSubmission,
+                        selectedActivity.maxScore,
+                        activeCourse
+                      )
                         ? 'text-emerald-700'
                         : 'text-red-700'
                     }`}
                   >
-                    {existingSubmission.grade}
+                    {grading.gradeType === 'literal'
+                      ? formatSubmissionGrade(
+                          existingSubmission,
+                          selectedActivity.maxScore,
+                          activeCourse
+                        )
+                      : existingSubmission.grade}
                   </span>
-                  <span className="text-lg font-mono text-slate-500">
-                    / {selectedActivity.maxScore}
-                  </span>
+                  {grading.gradeType !== 'literal' && (
+                    <span className="text-lg font-mono text-slate-500">
+                      / {selectedActivity.maxScore}
+                    </span>
+                  )}
                 </div>
                 {existingSubmission.gradedAt && (
                   <p className="text-xs text-slate-500">
@@ -1043,9 +1061,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             </div>
             <div className="h-8 w-px bg-slate-200" />
             <div>
-              <p className="text-xs text-slate-500">Promedio actual</p>
+              <p className="text-xs text-slate-500">
+                Promedio actual ({scaleLabel})
+              </p>
               <p className="text-xl font-display font-bold text-indigo-700 tabular-nums">
-                {studentAvg !== null ? `${studentAvg}/${scaleMax}` : '—'}
+                {formatAverageDisplay(studentAvg, activeCourse)}
               </p>
             </div>
           </div>
@@ -1193,7 +1213,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>Vence {formatDateKeyNumeric(act.dueDate)}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono">{act.maxScore} pts</span>
+                    <span className="font-mono">
+                      {grading.gradeType === 'literal'
+                        ? 'Escala A–E'
+                        : `${act.maxScore} pts`}
+                    </span>
                   </div>
                   <h2 className="text-base font-display font-bold text-slate-900">
                     {act.title}
@@ -1303,7 +1327,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                         <span>{act.subject}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono font-bold text-slate-900">
-                          Nota {sub.grade}/{act.maxScore}
+                          Nota {formatSubmissionGrade(sub, act.maxScore, activeCourse)}
                         </span>
                       </div>
                       <h2 className="text-base font-display font-bold text-slate-900 truncate">

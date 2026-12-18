@@ -13,13 +13,20 @@ import {
 import type {
   Course,
   CourseMember,
-  GradingScale,
+  GradeType,
+  GradingScalePreset,
+  LiteralGrade,
   UserProfile,
 } from '../types';
 import {
+  GRADE_SCALE_PRESETS,
+  LITERAL_GRADES,
   buildCourseInviteUrl,
-  getDefaultPassingGrade,
-  getScaleMax,
+  getPresetConfig,
+  literalToNumeric,
+  normalizeDecimalInput,
+  numericToLiteral,
+  resolveCourseGrading,
 } from '../utils/gradingUtils';
 
 interface SettingsViewProps {
@@ -30,7 +37,16 @@ interface SettingsViewProps {
     updates: Partial<
       Pick<
         Course,
-        'name' | 'section' | 'institution' | 'gradeScale' | 'passingGrade' | 'teacherName'
+        | 'name'
+        | 'section'
+        | 'institution'
+        | 'gradeScale'
+        | 'gradeType'
+        | 'minScore'
+        | 'maxScore'
+        | 'passingGrade'
+        | 'allowDecimals'
+        | 'teacherName'
       >
     >
   ) => Promise<void>;
@@ -52,15 +68,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteCourse,
   onNotify,
 }) => {
+  const initialResolved = resolveCourseGrading(course);
+
   const [name, setName] = useState(course.name);
   const [section, setSection] = useState(course.section);
   const [institution, setInstitution] = useState(course.institution);
   const [teacherName, setTeacherName] = useState(
     course.teacherName || profile.name
   );
-  const [gradeScale, setGradeScale] = useState<GradingScale>(course.gradeScale);
+  const [presetId, setPresetId] = useState<GradingScalePreset>(
+    initialResolved.presetId
+  );
+  const [gradeType, setGradeType] = useState<GradeType>(
+    initialResolved.gradeType
+  );
+  const [minScore, setMinScore] = useState<string>(
+    String(initialResolved.minScore)
+  );
+  const [maxScore, setMaxScore] = useState<string>(
+    String(initialResolved.maxScore)
+  );
   const [passingGrade, setPassingGrade] = useState<string>(
-    String(course.passingGrade)
+    String(initialResolved.passingGrade)
+  );
+  const [passingLiteral, setPassingLiteral] = useState<LiteralGrade>(
+    initialResolved.gradeType === 'literal'
+      ? numericToLiteral(initialResolved.passingGrade)
+      : 'C'
+  );
+  const [allowDecimals, setAllowDecimals] = useState<boolean>(
+    initialResolved.allowDecimals
   );
   const [savingConfig, setSavingConfig] = useState(false);
   const [configError, setConfigError] = useState('');
@@ -74,12 +111,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [deletingCourse, setDeletingCourse] = useState(false);
 
   useEffect(() => {
+    const resolved = resolveCourseGrading(course);
     setName(course.name);
     setSection(course.section);
     setInstitution(course.institution);
     setTeacherName(course.teacherName || profile.name);
-    setGradeScale(course.gradeScale);
-    setPassingGrade(String(course.passingGrade));
+    setPresetId(resolved.presetId);
+    setGradeType(resolved.gradeType);
+    setMinScore(String(resolved.minScore));
+    setMaxScore(String(resolved.maxScore));
+    setPassingGrade(String(resolved.passingGrade));
+    setPassingLiteral(
+      resolved.gradeType === 'literal'
+        ? numericToLiteral(resolved.passingGrade)
+        : 'C'
+    );
+    setAllowDecimals(resolved.allowDecimals);
+    setConfigError('');
     setShowDeleteModal(false);
   }, [course, profile.name]);
 
@@ -92,9 +140,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [showDeleteModal, deletingCourse]);
 
-  const handleScaleChange = (nextScale: GradingScale) => {
-    setGradeScale(nextScale);
-    setPassingGrade(String(getDefaultPassingGrade(nextScale)));
+  const handleScaleChange = (nextPreset: GradingScalePreset) => {
+    const cfg = getPresetConfig(nextPreset);
+    setPresetId(nextPreset);
+    setGradeType(cfg.gradeType);
+    setMinScore(String(cfg.minScore));
+    setMaxScore(String(cfg.maxScore));
+    setPassingGrade(String(cfg.passingGrade));
+    setPassingLiteral('C');
+    setAllowDecimals(cfg.allowDecimals);
+    setConfigError('');
   };
 
   const handleSaveGeneral = async (e: React.FormEvent) => {
@@ -106,17 +161,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
 
-    const scaleMax = getScaleMax(gradeScale);
-    const parsedPassing = Number(passingGrade);
-    if (
-      Number.isNaN(parsedPassing) ||
-      parsedPassing < 1 ||
-      parsedPassing > scaleMax
-    ) {
-      setConfigError(
-        `La nota mínima aprobatoria debe estar entre 1 y ${scaleMax}.`
-      );
-      return;
+    let finalGradeScale = presetId as string;
+    let finalGradeType: GradeType = gradeType;
+    let finalMin = 0;
+    let finalMax = 20;
+    let finalPassing = 10;
+    let finalAllowDecimals = allowDecimals;
+
+    if (presetId === 'A-E') {
+      finalGradeScale = 'A-E';
+      finalGradeType = 'literal';
+      finalMin = 1;
+      finalMax = 5;
+      finalPassing = literalToNumeric(passingLiteral);
+      finalAllowDecimals = false;
+    } else {
+      const parsedMin = Number(normalizeDecimalInput(minScore.trim()));
+      const parsedMax = Number(normalizeDecimalInput(maxScore.trim()));
+      const parsedPassing = Number(normalizeDecimalInput(passingGrade.trim()));
+
+      if (
+        Number.isNaN(parsedMin) ||
+        !Number.isFinite(parsedMin) ||
+        parsedMin < 0 ||
+        parsedMin > 1000
+      ) {
+        setConfigError('El puntaje mínimo debe estar entre 0 y 1000.');
+        return;
+      }
+      if (
+        Number.isNaN(parsedMax) ||
+        !Number.isFinite(parsedMax) ||
+        parsedMax <= 0 ||
+        parsedMax > 1000 ||
+        parsedMax <= parsedMin
+      ) {
+        setConfigError(
+          'El puntaje máximo debe ser mayor al mínimo y hasta 1000.'
+        );
+        return;
+      }
+      if (
+        Number.isNaN(parsedPassing) ||
+        !Number.isFinite(parsedPassing) ||
+        parsedPassing < parsedMin ||
+        parsedPassing > parsedMax
+      ) {
+        setConfigError(
+          `La nota mínima aprobatoria debe estar entre ${parsedMin} y ${parsedMax}.`
+        );
+        return;
+      }
+
+      finalGradeType = 'numeric';
+      finalMin = Math.round(parsedMin * 100) / 100;
+      finalMax = Math.round(parsedMax * 100) / 100;
+      finalPassing = Math.round(parsedPassing * 100) / 100;
+      finalGradeScale = presetId === 'custom' ? 'custom' : presetId;
     }
 
     setSavingConfig(true);
@@ -126,8 +227,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         section: section.trim(),
         institution: institution.trim(),
         teacherName: teacherName.trim() || profile.name,
-        gradeScale,
-        passingGrade: parsedPassing,
+        gradeScale: finalGradeScale,
+        gradeType: finalGradeType,
+        minScore: finalMin,
+        maxScore: finalMax,
+        passingGrade: finalPassing,
+        allowDecimals: finalAllowDecimals,
       });
       onNotify('success', 'Ajustes del salón actualizados.');
     } finally {
@@ -342,35 +447,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </label>
             <select
               id="cfg-scale"
-              value={gradeScale}
+              value={presetId}
               onChange={(e) =>
-                handleScaleChange(e.target.value as GradingScale)
+                handleScaleChange(e.target.value as GradingScalePreset)
               }
               className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600"
             >
-              <option value="0-20">0 – 20</option>
-              <option value="0-100">0 – 100</option>
+              {GRADE_SCALE_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div>
-            <label
-              htmlFor="cfg-passing"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Nota mínima aprobatoria
-            </label>
-            <input
-              id="cfg-passing"
-              type="number"
-              min={1}
-              max={getScaleMax(gradeScale)}
-              value={passingGrade}
-              onChange={(e) => setPassingGrade(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
-            />
-          </div>
+          {presetId === 'A-E' ? (
+            <div>
+              <label
+                htmlFor="cfg-passing-literal"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Literal mínimo aprobatorio
+              </label>
+              <select
+                id="cfg-passing-literal"
+                value={passingLiteral}
+                onChange={(e) =>
+                  setPassingLiteral(e.target.value as LiteralGrade)
+                }
+                className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              >
+                {LITERAL_GRADES.map((g) => (
+                  <option key={g.label} value={g.label}>
+                    {g.label} ({g.value}) — {g.description}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="cfg-passing"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Nota mínima aprobatoria
+              </label>
+              <input
+                id="cfg-passing"
+                type="text"
+                inputMode="decimal"
+                value={passingGrade}
+                onChange={(e) =>
+                  setPassingGrade(normalizeDecimalInput(e.target.value))
+                }
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              />
+            </div>
+          )}
         </div>
+
+        {presetId === 'custom' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <div>
+              <label
+                htmlFor="cfg-min-score"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Puntaje mínimo de la escala
+              </label>
+              <input
+                id="cfg-min-score"
+                type="text"
+                inputMode="decimal"
+                value={minScore}
+                onChange={(e) =>
+                  setMinScore(normalizeDecimalInput(e.target.value))
+                }
+                className="w-full min-h-[42px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="cfg-max-score"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Puntaje máximo de la escala
+              </label>
+              <input
+                id="cfg-max-score"
+                type="text"
+                inputMode="decimal"
+                value={maxScore}
+                onChange={(e) =>
+                  setMaxScore(normalizeDecimalInput(e.target.value))
+                }
+                className="w-full min-h-[42px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl"
+              />
+            </div>
+          </div>
+        )}
+
+        {presetId === 'A-E' ? (
+          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
+            Educación primaria (Literales A–E): internamente A=5, B=4, C=3,
+            D=2 y E=1 para calcular promedios sin perder claridad.
+          </p>
+        ) : (
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allowDecimals}
+              onChange={(e) => setAllowDecimals(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-600"
+            />
+            <span>Permitir notas con decimales (ej. 3.5 o 17.5)</span>
+          </label>
+        )}
 
         {configError && (
           <p className="text-xs font-medium text-red-700" role="alert">

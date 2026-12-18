@@ -1,17 +1,313 @@
 import type {
   Activity,
   AttendanceDoc,
+  Course,
   CourseMember,
+  GradeType,
   GradingScale,
+  GradingScalePreset,
+  LiteralGrade,
   Submission,
 } from '../types';
 
-export function getScaleMax(scale: GradingScale): number {
-  return scale === '0-100' ? 100 : 20;
+export interface GradeScalePresetConfig {
+  id: GradingScalePreset;
+  label: string;
+  gradeScale: string;
+  gradeType: GradeType;
+  minScore: number;
+  maxScore: number;
+  passingGrade: number;
+  allowDecimals: boolean;
 }
 
-export function getDefaultPassingGrade(scale: GradingScale): number {
-  return scale === '0-100' ? 60 : 10;
+export const GRADE_SCALE_PRESETS: ReadonlyArray<GradeScalePresetConfig> = [
+  {
+    id: '0-20',
+    label: '0 – 20 (Estándar)',
+    gradeScale: '0-20',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 20,
+    passingGrade: 10,
+    allowDecimals: false,
+  },
+  {
+    id: '1-5',
+    label: '1 – 5 (Con decimales)',
+    gradeScale: '1-5',
+    gradeType: 'numeric',
+    minScore: 1,
+    maxScore: 5,
+    passingGrade: 3,
+    allowDecimals: true,
+  },
+  {
+    id: '0-10',
+    label: '0 – 10',
+    gradeScale: '0-10',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 10,
+    passingGrade: 5,
+    allowDecimals: false,
+  },
+  {
+    id: '0-100',
+    label: '0 – 100',
+    gradeScale: '0-100',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 100,
+    passingGrade: 60,
+    allowDecimals: false,
+  },
+  {
+    id: 'A-E',
+    label: 'Literales A – E (Primaria)',
+    gradeScale: 'A-E',
+    gradeType: 'literal',
+    minScore: 1,
+    maxScore: 5,
+    passingGrade: 3,
+    allowDecimals: false,
+  },
+  {
+    id: 'custom',
+    label: 'Personalizada',
+    gradeScale: 'custom',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 20,
+    passingGrade: 10,
+    allowDecimals: true,
+  },
+];
+
+export const LITERAL_GRADES: ReadonlyArray<{
+  label: LiteralGrade;
+  value: number;
+  description: string;
+}> = [
+  { label: 'A', value: 5, description: 'Excelente' },
+  { label: 'B', value: 4, description: 'Muy bien' },
+  { label: 'C', value: 3, description: 'Aprobado' },
+  { label: 'D', value: 2, description: 'En proceso' },
+  { label: 'E', value: 1, description: 'Requiere apoyo' },
+];
+
+export function literalToNumeric(label: string): number {
+  const upper = label.trim().toUpperCase();
+  const found = LITERAL_GRADES.find((g) => g.label === upper);
+  return found ? found.value : 1;
+}
+
+export function numericToLiteral(score: number): LiteralGrade {
+  const rounded = Math.min(5, Math.max(1, Math.round(score)));
+  const found = LITERAL_GRADES.find((g) => g.value === rounded);
+  return found ? found.label : 'E';
+}
+
+export interface ResolvedCourseGrading {
+  presetId: GradingScalePreset;
+  gradeScale: string;
+  gradeType: GradeType;
+  minScore: number;
+  maxScore: number;
+  passingGrade: number;
+  allowDecimals: boolean;
+}
+
+export type CourseGradingLike =
+  | Pick<
+      Course,
+      | 'gradeScale'
+      | 'gradeType'
+      | 'minScore'
+      | 'maxScore'
+      | 'passingGrade'
+      | 'allowDecimals'
+    >
+  | GradingScale;
+
+export function getPresetConfig(presetId: GradingScalePreset): GradeScalePresetConfig {
+  return (
+    GRADE_SCALE_PRESETS.find((p) => p.id === presetId) ||
+    GRADE_SCALE_PRESETS[0]
+  );
+}
+
+export function detectCoursePresetId(
+  course: Pick<Course, 'gradeScale' | 'gradeType' | 'minScore' | 'maxScore'>
+): GradingScalePreset {
+  if (course.gradeType === 'literal' || course.gradeScale === 'A-E') {
+    return 'A-E';
+  }
+  if (course.gradeScale === '1-5') return '1-5';
+  if (course.gradeScale === '0-10') return '0-10';
+  if (course.gradeScale === '0-100') return '0-100';
+  if (course.gradeScale === '0-20') return '0-20';
+  return 'custom';
+}
+
+export function resolveCourseGrading(
+  courseOrScale: CourseGradingLike
+): ResolvedCourseGrading {
+  if (typeof courseOrScale === 'string') {
+    const preset = GRADE_SCALE_PRESETS.find(
+      (p) => p.gradeScale === courseOrScale || p.id === courseOrScale
+    );
+    if (preset) {
+      return {
+        presetId: preset.id,
+        gradeScale: preset.gradeScale,
+        gradeType: preset.gradeType,
+        minScore: preset.minScore,
+        maxScore: preset.maxScore,
+        passingGrade: preset.passingGrade,
+        allowDecimals:
+          preset.id === '0-20' || preset.id === '0-10' || preset.id === '0-100'
+            ? true
+            : preset.allowDecimals,
+      };
+    }
+    return {
+      presetId: 'custom',
+      gradeScale: courseOrScale || '0-20',
+      gradeType: 'numeric',
+      minScore: 0,
+      maxScore: 20,
+      passingGrade: 10,
+      allowDecimals: true,
+    };
+  }
+
+  const presetId = detectCoursePresetId(courseOrScale);
+  const preset = getPresetConfig(presetId);
+
+  const gradeType: GradeType =
+    courseOrScale.gradeType === 'literal' || presetId === 'A-E'
+      ? 'literal'
+      : 'numeric';
+
+  const minScore =
+    typeof courseOrScale.minScore === 'number'
+      ? courseOrScale.minScore
+      : preset.minScore;
+
+  const maxScore =
+    typeof courseOrScale.maxScore === 'number' && courseOrScale.maxScore > 0
+      ? courseOrScale.maxScore
+      : preset.maxScore;
+
+  const passingGrade =
+    typeof courseOrScale.passingGrade === 'number'
+      ? courseOrScale.passingGrade
+      : preset.passingGrade;
+
+  // Salones antiguos sin campo allowDecimals siguen admitiendo decimales por compatibilidad
+  const allowDecimals =
+    gradeType === 'literal'
+      ? false
+      : typeof courseOrScale.allowDecimals === 'boolean'
+      ? courseOrScale.allowDecimals
+      : true;
+
+  return {
+    presetId,
+    gradeScale: courseOrScale.gradeScale || preset.gradeScale,
+    gradeType,
+    minScore,
+    maxScore,
+    passingGrade,
+    allowDecimals,
+  };
+}
+
+export function getScaleMax(courseOrScale: CourseGradingLike): number {
+  return resolveCourseGrading(courseOrScale).maxScore;
+}
+
+export function getDefaultPassingGrade(
+  scaleOrPreset: GradingScalePreset | string
+): number {
+  return resolveCourseGrading(scaleOrPreset).passingGrade;
+}
+
+export function formatCourseScaleLabel(courseOrScale: CourseGradingLike): string {
+  const resolved = resolveCourseGrading(courseOrScale);
+  if (resolved.gradeType === 'literal') {
+    return 'Literales A–E';
+  }
+  return `${resolved.minScore} – ${resolved.maxScore}`;
+}
+
+export function formatPassingGradeDisplay(courseOrScale: CourseGradingLike): string {
+  const resolved = resolveCourseGrading(courseOrScale);
+  if (resolved.gradeType === 'literal') {
+    return numericToLiteral(resolved.passingGrade);
+  }
+  return String(resolved.passingGrade);
+}
+
+export function formatSubmissionGrade(
+  submission: Pick<Submission, 'grade' | 'gradeLabel'>,
+  activityMaxScore: number,
+  courseOrScale: CourseGradingLike
+): string {
+  const resolved = resolveCourseGrading(courseOrScale);
+  if (resolved.gradeType === 'literal') {
+    if (submission.gradeLabel) return submission.gradeLabel;
+    if (typeof submission.grade === 'number') {
+      return numericToLiteral(submission.grade);
+    }
+    return '—';
+  }
+  if (typeof submission.grade !== 'number') return '—';
+  return `${submission.grade} / ${activityMaxScore}`;
+}
+
+export function formatAverageDisplay(
+  avg: number | null,
+  courseOrScale: CourseGradingLike
+): string {
+  if (avg === null) return '—';
+  const resolved = resolveCourseGrading(courseOrScale);
+  if (resolved.gradeType === 'literal') {
+    return numericToLiteral(avg);
+  }
+  return `${avg} / ${resolved.maxScore}`;
+}
+
+export function isSubmissionPassing(
+  submission: Pick<Submission, 'grade' | 'gradeLabel'>,
+  activityMaxScore: number,
+  courseOrScale: CourseGradingLike
+): boolean {
+  const resolved = resolveCourseGrading(courseOrScale);
+  if (resolved.gradeType === 'literal') {
+    const val =
+      typeof submission.grade === 'number'
+        ? submission.grade
+        : submission.gradeLabel
+        ? literalToNumeric(submission.gradeLabel)
+        : 0;
+    return val >= resolved.passingGrade;
+  }
+  if (typeof submission.grade !== 'number') return false;
+  return (
+    normalizeScoreToScale(submission.grade, activityMaxScore, resolved.maxScore) >=
+    resolved.passingGrade
+  );
+}
+
+export function isAveragePassing(
+  avg: number | null,
+  courseOrScale: CourseGradingLike
+): boolean {
+  if (avg === null) return false;
+  const resolved = resolveCourseGrading(courseOrScale);
+  return avg >= resolved.passingGrade;
 }
 
 const JOIN_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -28,11 +324,16 @@ export function generateJoinCode(length = 6): string {
   return code;
 }
 
+export function normalizeDecimalInput(rawValue: string): string {
+  return rawValue.replace(/,/g, '.');
+}
+
 export function validateScoreInput(
   rawValue: string,
-  maxScore: number
+  maxScore: number,
+  options?: { allowDecimals?: boolean }
 ): { valid: boolean; value?: number; error?: string } {
-  const trimmed = rawValue.trim().replace(',', '.');
+  const trimmed = normalizeDecimalInput(rawValue.trim());
   if (trimmed === '') {
     return { valid: false, error: 'Ingresa una calificación numérica.' };
   }
@@ -47,15 +348,24 @@ export function validateScoreInput(
     };
   }
   const rounded = Math.round(num * 100) / 100;
+  if (options?.allowDecimals === false && !Number.isInteger(rounded)) {
+    return {
+      valid: false,
+      error: 'Esta escala admite únicamente notas enteras (sin decimales).',
+    };
+  }
   return { valid: true, value: rounded };
 }
 
 export function normalizeScoreToScale(
   score: number,
   activityMaxScore: number,
-  scale: GradingScale
+  courseOrScale: CourseGradingLike | number
 ): number {
-  const targetMax = getScaleMax(scale);
+  const targetMax =
+    typeof courseOrScale === 'number'
+      ? courseOrScale
+      : getScaleMax(courseOrScale);
   if (activityMaxScore <= 0) return 0;
   return (score / activityMaxScore) * targetMax;
 }
@@ -64,7 +374,7 @@ export function calculateStudentAverage(
   member: Pick<CourseMember, 'id' | 'studentUid'>,
   activities: Activity[],
   submissions: Submission[],
-  scale: GradingScale
+  courseOrScale: CourseGradingLike
 ): number | null {
   const activityMap = new Map(activities.map((a) => [a.id, a]));
   const matchId = member.studentUid || member.id;
@@ -72,15 +382,22 @@ export function calculateStudentAverage(
     (s) =>
       (s.studentUid === matchId || s.id === member.id) &&
       s.status === 'graded' &&
-      typeof s.grade === 'number' &&
+      (typeof s.grade === 'number' || Boolean(s.gradeLabel)) &&
       activityMap.has(s.activityId)
   );
 
   if (graded.length === 0) return null;
 
+  const targetMax = getScaleMax(courseOrScale);
   const totalNormalized = graded.reduce((acc, sub) => {
     const act = activityMap.get(sub.activityId)!;
-    return acc + normalizeScoreToScale(sub.grade!, act.maxScore, scale);
+    const rawGrade =
+      typeof sub.grade === 'number'
+        ? sub.grade
+        : sub.gradeLabel
+        ? literalToNumeric(sub.gradeLabel)
+        : 0;
+    return acc + normalizeScoreToScale(rawGrade, act.maxScore, targetMax);
   }, 0);
 
   return Math.round((totalNormalized / graded.length) * 10) / 10;
@@ -90,13 +407,18 @@ export function calculateCourseAverage(
   members: CourseMember[],
   activities: Activity[],
   submissions: Submission[],
-  scale: GradingScale
+  courseOrScale: CourseGradingLike
 ): number | null {
   const activeMembers = members.filter((m) => m.active);
   const averages: number[] = [];
 
   for (const member of activeMembers) {
-    const avg = calculateStudentAverage(member, activities, submissions, scale);
+    const avg = calculateStudentAverage(
+      member,
+      activities,
+      submissions,
+      courseOrScale
+    );
     if (avg !== null) {
       averages.push(avg);
     }

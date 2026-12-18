@@ -16,6 +16,7 @@ import type {
   Activity,
   Course,
   EditorPageState,
+  LiteralGrade,
   PageAnnotation,
   StrokeAnnotation,
   Submission,
@@ -27,7 +28,13 @@ import {
   loadImageForCanvas,
 } from '../utils/imageCompression';
 import {
+  LITERAL_GRADES,
+  formatCourseScaleLabel,
+  literalToNumeric,
   mapClientPointToNormalized,
+  normalizeDecimalInput,
+  numericToLiteral,
+  resolveCourseGrading,
   validateScoreInput,
 } from '../utils/gradingUtils';
 import {
@@ -74,9 +81,27 @@ export const NotebookCorrectionEditor: React.FC<
     'fino'
   );
 
+  const grading = resolveCourseGrading(course);
+  const scaleLabel = formatCourseScaleLabel(course);
+
   const [scoreInput, setScoreInput] = useState<string>(
     submission.grade !== undefined ? String(submission.grade) : ''
   );
+  const [literalGrade, setLiteralGrade] = useState<LiteralGrade | ''>(() => {
+    if (grading.gradeType !== 'literal') return '';
+    if (
+      submission.gradeLabel &&
+      LITERAL_GRADES.some(
+        (g) => g.label === submission.gradeLabel?.trim().toUpperCase()
+      )
+    ) {
+      return submission.gradeLabel.trim().toUpperCase() as LiteralGrade;
+    }
+    if (typeof submission.grade === 'number') {
+      return numericToLiteral(submission.grade);
+    }
+    return '';
+  });
   const [feedback, setFeedback] = useState<string>(
     submission.teacherFeedback || ''
   );
@@ -312,11 +337,28 @@ export const NotebookCorrectionEditor: React.FC<
   };
 
   const handleSaveAndPublish = async () => {
-    const check = validateScoreInput(scoreInput, activity.maxScore);
-    if (!check.valid || check.value === undefined) {
-      setScoreError(check.error || 'Nota inválida.');
-      return;
+    let gradeToSave: number;
+    let gradeLabelToSave: string | undefined;
+
+    if (grading.gradeType === 'literal') {
+      if (!literalGrade) {
+        setScoreError('Selecciona un literal (A, B, C, D o E).');
+        return;
+      }
+      gradeToSave = literalToNumeric(literalGrade);
+      gradeLabelToSave = literalGrade;
+    } else {
+      const check = validateScoreInput(scoreInput, activity.maxScore, {
+        allowDecimals: grading.allowDecimals,
+      });
+      if (!check.valid || check.value === undefined) {
+        setScoreError(check.error || 'Nota inválida.');
+        return;
+      }
+      gradeToSave = check.value;
+      gradeLabelToSave = undefined;
     }
+
     if (corsError) {
       onNotify('error', corsError);
       return;
@@ -353,7 +395,8 @@ export const NotebookCorrectionEditor: React.FC<
         submission.studentUid,
         {
           correctedImageUrls,
-          grade: check.value,
+          grade: gradeToSave,
+          gradeLabel: gradeLabelToSave,
           teacherFeedback: feedback.trim(),
           gradedAt: new Date().toISOString(),
         }
@@ -397,7 +440,10 @@ export const NotebookCorrectionEditor: React.FC<
               {submission.memberName}
             </h2>
             <p className="text-xs text-slate-400 truncate">
-              {activity.title} · Máx. {activity.maxScore} pts
+              {activity.title} ·{' '}
+              {grading.gradeType === 'literal'
+                ? scaleLabel
+                : `Máx. ${activity.maxScore} pts (${scaleLabel})`}
             </p>
           </div>
         </div>
@@ -651,40 +697,107 @@ export const NotebookCorrectionEditor: React.FC<
               </div>
             )}
 
-            <div>
-              <label
-                htmlFor="correction-score"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                Calificación (0 a {activity.maxScore} · escala{' '}
-                {course.gradeScale})
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="correction-score"
-                  type="number"
-                  min={0}
-                  max={activity.maxScore}
-                  step="0.5"
-                  value={scoreInput}
-                  onChange={(e) => {
-                    setScoreInput(e.target.value);
-                    setScoreError('');
-                    setIsDirty(true);
-                  }}
-                  placeholder={`Ej. ${Math.round(activity.maxScore * 0.85)}`}
-                  className="w-28 min-h-[46px] px-3 py-2 text-lg font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                />
-                <span className="text-sm font-mono text-slate-500">
-                  / {activity.maxScore}
-                </span>
-              </div>
-              {scoreError && (
-                <p className="text-xs text-red-700 font-medium mt-1" role="alert">
-                  {scoreError}
+            {grading.gradeType === 'literal' ? (
+              <div>
+                <p className="block text-xs font-semibold text-slate-700 mb-2">
+                  Calificación literal ({scaleLabel})
                 </p>
-              )}
-            </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {LITERAL_GRADES.map((item) => {
+                    const selected = literalGrade === item.label;
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => {
+                          setLiteralGrade(item.label);
+                          setScoreError('');
+                          setIsDirty(true);
+                        }}
+                        aria-pressed={selected}
+                        title={`${item.label} (${item.value}) — ${item.description}`}
+                        className={`min-h-[52px] rounded-xl border flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-indigo-700 border-indigo-700 text-white shadow-xs'
+                            : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-indigo-50'
+                        }`}
+                      >
+                        <span className="text-base font-display font-bold leading-none">
+                          {item.label}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono mt-1 ${
+                            selected ? 'text-indigo-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {item.value}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {literalGrade && (
+                  <p className="text-[11px] text-slate-600 mt-1.5">
+                    Literal seleccionado: <strong>{literalGrade}</strong> (
+                    {
+                      LITERAL_GRADES.find((g) => g.label === literalGrade)
+                        ?.description
+                    }
+                    )
+                  </p>
+                )}
+                {scoreError && (
+                  <p className="text-xs text-red-700 font-medium mt-1" role="alert">
+                    {scoreError}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="correction-score"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Calificación (0 a {activity.maxScore} · escala {scaleLabel})
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="correction-score"
+                    type="text"
+                    inputMode="decimal"
+                    value={scoreInput}
+                    onChange={(e) => {
+                      setScoreInput(normalizeDecimalInput(e.target.value));
+                      setScoreError('');
+                      setIsDirty(true);
+                    }}
+                    placeholder={
+                      grading.allowDecimals
+                        ? `Ej. ${
+                            activity.maxScore <= 5
+                              ? '4.5'
+                              : Math.round(activity.maxScore * 0.85)
+                          }`
+                        : `Ej. ${Math.round(activity.maxScore * 0.85)}`
+                    }
+                    className="w-28 min-h-[46px] px-3 py-2 text-lg font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                  <span className="text-sm font-mono text-slate-500">
+                    / {activity.maxScore}
+                  </span>
+                </div>
+                {!grading.allowDecimals && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Este salón está configurado para notas enteras.
+                  </p>
+                )}
+                {scoreError && (
+                  <p className="text-xs text-red-700 font-medium mt-1" role="alert">
+                    {scoreError}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div>
               <label

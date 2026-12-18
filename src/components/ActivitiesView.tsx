@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   PenLine,
@@ -17,7 +17,12 @@ import type {
   Submission,
 } from '../types';
 import { formatDateKeyNumeric, toLocalDateKey } from '../utils/dateUtils';
-import { getScaleMax } from '../utils/gradingUtils';
+import {
+  formatCourseScaleLabel,
+  formatSubmissionGrade,
+  normalizeDecimalInput,
+  resolveCourseGrading,
+} from '../utils/gradingUtils';
 
 interface ActivitiesViewProps {
   course: Course;
@@ -46,7 +51,8 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   showCreateModal,
   onSetShowCreateModal,
 }) => {
-  const scaleMax = getScaleMax(course.gradeScale);
+  const grading = resolveCourseGrading(course);
+  const scaleLabel = formatCourseScaleLabel(course);
   const [filterStatus, setFilterStatus] = useState<'todas' | ActivityStatus>(
     'todas'
   );
@@ -56,10 +62,26 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState(() => toLocalDateKey(new Date()));
-  const [maxScore, setMaxScore] = useState(String(scaleMax));
+  const [maxScore, setMaxScore] = useState(String(grading.maxScore));
   const [status, setStatus] = useState<ActivityStatus>('open');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const prevShowModalRef = useRef(showCreateModal);
+
+  useEffect(() => {
+    const justOpened = showCreateModal && !prevShowModalRef.current;
+    prevShowModalRef.current = showCreateModal;
+    if (justOpened && !editingActivity) {
+      setTitle('');
+      setSubject('');
+      setDescription('');
+      setDueDate(toLocalDateKey(new Date()));
+      setMaxScore(String(grading.maxScore));
+      setStatus('open');
+      setFormError('');
+    }
+  }, [showCreateModal, editingActivity, grading.maxScore]);
 
   const activeMembers = useMemo(
     () => members.filter((m) => m.active),
@@ -72,7 +94,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     setSubject('');
     setDescription('');
     setDueDate(toLocalDateKey(new Date()));
-    setMaxScore(String(scaleMax));
+    setMaxScore(String(grading.maxScore));
     setStatus('open');
     setFormError('');
     onSetShowCreateModal(true);
@@ -102,11 +124,17 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
       setFormError('La materia es obligatoria.');
       return;
     }
-    const parsedMax = Number(maxScore);
-    if (Number.isNaN(parsedMax) || parsedMax <= 0 || parsedMax > scaleMax) {
-      setFormError(`El puntaje máximo debe estar entre 1 y ${scaleMax}.`);
+    const parsedMax = Number(normalizeDecimalInput(maxScore.trim()));
+    if (
+      Number.isNaN(parsedMax) ||
+      !Number.isFinite(parsedMax) ||
+      parsedMax <= 0 ||
+      parsedMax > 1000
+    ) {
+      setFormError('El puntaje máximo debe ser mayor a 0 y hasta 1000.');
       return;
     }
+    const normalizedMax = Math.round(parsedMax * 100) / 100;
 
     setSaving(true);
     try {
@@ -116,7 +144,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
         subject: subject.trim(),
         description: description.trim(),
         dueDate: dueDate || toLocalDateKey(new Date()),
-        maxScore: parsedMax,
+        maxScore: normalizedMax,
         status,
         createdAt: editingActivity
           ? editingActivity.createdAt
@@ -225,16 +253,16 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                   htmlFor="act-max"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Puntaje máximo (escala {course.gradeScale})
+                  Puntaje máximo (escala {scaleLabel})
                 </label>
                 <input
                   id="act-max"
-                  type="number"
-                  min={1}
-                  max={scaleMax}
-                  step="0.5"
+                  type="text"
+                  inputMode="decimal"
                   value={maxScore}
-                  onChange={(e) => setMaxScore(e.target.value)}
+                  onChange={(e) =>
+                    setMaxScore(normalizeDecimalInput(e.target.value))
+                  }
                   className="w-full min-h-[44px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
                 />
               </div>
@@ -338,7 +366,9 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
               <span>Límite: {formatDateKeyNumeric(selectedActivity.dueDate)}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono">
-                Máx. {selectedActivity.maxScore} pts
+                {grading.gradeType === 'literal'
+                  ? 'Escala A–E'
+                  : `Máx. ${selectedActivity.maxScore} pts`}
               </span>
               <span aria-hidden="true">·</span>
               <span
@@ -435,8 +465,13 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                             <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md tabular-nums">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                               <span>
-                                Corregido (nota {sub.grade}/
-                                {selectedActivity.maxScore})
+                                Corregido (nota{' '}
+                                {formatSubmissionGrade(
+                                  sub,
+                                  selectedActivity.maxScore,
+                                  course
+                                )}
+                                )
                               </span>
                             </span>
                           )}
@@ -575,7 +610,11 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>Vence {formatDateKeyNumeric(act.dueDate)}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono">{act.maxScore} pts</span>
+                    <span className="font-mono">
+                      {grading.gradeType === 'literal'
+                        ? 'Escala A–E'
+                        : `${act.maxScore} pts`}
+                    </span>
                   </div>
 
                   {act.description && (

@@ -1,4 +1,16 @@
-export type GradingScale = '0-20' | '0-100';
+export type GradingScalePreset =
+  | '0-20'
+  | '1-5'
+  | '0-10'
+  | '0-100'
+  | 'A-E'
+  | 'custom';
+
+export type GradingScale = string;
+
+export type GradeType = 'numeric' | 'literal';
+
+export type LiteralGrade = 'A' | 'B' | 'C' | 'D' | 'E';
 
 export type AttendanceStatus = 'presente' | 'tarde' | 'ausente' | 'justificado';
 
@@ -31,7 +43,11 @@ export interface Course {
   institution: string;
   joinCode: string;
   gradeScale: GradingScale;
+  gradeType?: GradeType;
+  minScore?: number;
+  maxScore?: number;
   passingGrade: number;
+  allowDecimals?: boolean;
   teacherId: string;
   teacherName?: string;
   createdAt: string;
@@ -112,6 +128,7 @@ export interface Submission {
   originalBytes?: number;
   compressedBytes?: number;
   grade?: number;
+  gradeLabel?: string;
   teacherFeedback?: string;
   gradedAt?: string;
 }

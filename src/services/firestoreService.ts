@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -23,6 +24,7 @@ import type {
   AttendanceEntry,
   Course,
   CourseMember,
+  GradeType,
   GradingScale,
   Submission,
   UserProfile,
@@ -149,7 +151,11 @@ export async function createCourse(input: {
   section: string;
   institution: string;
   gradeScale: GradingScale;
+  gradeType?: GradeType;
+  minScore?: number;
+  maxScore?: number;
   passingGrade: number;
+  allowDecimals?: boolean;
   teacherId: string;
   teacherName: string;
 }): Promise<Course> {
@@ -169,6 +175,19 @@ export async function createCourse(input: {
     teacherName: input.teacherName.trim(),
     createdAt,
   };
+
+  if (input.gradeType !== undefined) {
+    courseData.gradeType = input.gradeType;
+  }
+  if (input.minScore !== undefined) {
+    courseData.minScore = input.minScore;
+  }
+  if (input.maxScore !== undefined) {
+    courseData.maxScore = input.maxScore;
+  }
+  if (input.allowDecimals !== undefined) {
+    courseData.allowDecimals = input.allowDecimals;
+  }
 
   try {
     const batch = writeBatch(database);
@@ -193,7 +212,16 @@ export async function updateCourseSettings(
   updates: Partial<
     Pick<
       Course,
-      'name' | 'section' | 'institution' | 'gradeScale' | 'passingGrade' | 'teacherName'
+      | 'name'
+      | 'section'
+      | 'institution'
+      | 'gradeScale'
+      | 'gradeType'
+      | 'minScore'
+      | 'maxScore'
+      | 'passingGrade'
+      | 'allowDecimals'
+      | 'teacherName'
     >
   >,
   joinCode?: string
@@ -753,6 +781,7 @@ export async function publishSubmissionGrade(
   payload: {
     correctedImageUrls: string[];
     grade: number;
+    gradeLabel?: string;
     teacherFeedback: string;
     gradedAt: string;
   }
@@ -760,6 +789,7 @@ export async function publishSubmissionGrade(
   const database = requireDb();
   const path = `courses/${courseId}/activities/${activityId}/submissions/${studentUid}`;
   try {
+    const cleanLabel = payload.gradeLabel?.trim();
     await updateDoc(
       doc(
         database,
@@ -774,6 +804,7 @@ export async function publishSubmissionGrade(
         status: 'graded',
         correctedImageUrls: payload.correctedImageUrls,
         grade: payload.grade,
+        gradeLabel: cleanLabel ? cleanLabel : deleteField(),
         teacherFeedback: payload.teacherFeedback,
         gradedAt: payload.gradedAt,
       }

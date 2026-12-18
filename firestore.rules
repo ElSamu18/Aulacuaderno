@@ -46,14 +46,20 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'section', 'institution', 'joinCode',
-          'gradeScale', 'passingGrade', 'teacherId', 'teacherName', 'createdAt'
+          'gradeScale', 'gradeType', 'minScore', 'maxScore',
+          'passingGrade', 'allowDecimals',
+          'teacherId', 'teacherName', 'createdAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.section is string && data.section.size() <= 60
         && data.institution is string && data.institution.size() <= 160
         && data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 12
-        && data.gradeScale in ['0-20', '0-100']
-        && data.passingGrade is number && data.passingGrade >= 1 && data.passingGrade <= 100
+        && data.gradeScale is string && data.gradeScale.size() >= 1 && data.gradeScale.size() <= 20
+        && (!('gradeType' in data) || data.gradeType in ['numeric', 'literal'])
+        && (!('minScore' in data) || (data.minScore is number && data.minScore >= 0 && data.minScore <= 1000))
+        && (!('maxScore' in data) || (data.maxScore is number && data.maxScore > 0 && data.maxScore <= 1000))
+        && data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 1000
+        && (!('allowDecimals' in data) || data.allowDecimals is bool)
         && data.teacherId is string
         && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
         && data.createdAt is string;
@@ -172,7 +178,7 @@ service cloud.firestore {
           && request.resource.data.subject is string && request.resource.data.subject.size() <= 100
           && request.resource.data.description is string && request.resource.data.description.size() <= 2000
           && request.resource.data.dueDate is string
-          && request.resource.data.maxScore is number && request.resource.data.maxScore > 0 && request.resource.data.maxScore <= 100
+          && request.resource.data.maxScore is number && request.resource.data.maxScore > 0 && request.resource.data.maxScore <= 1000
           && request.resource.data.status in ['open', 'closed']
           && request.resource.data.createdAt is string;
         allow delete: if isCourseTeacher(courseId);
@@ -224,13 +230,14 @@ service cloud.firestore {
             ) || (
               isCourseTeacher(courseId)
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'status', 'correctedImageUrls', 'grade', 'teacherFeedback', 'gradedAt'
+                'status', 'correctedImageUrls', 'grade', 'gradeLabel', 'teacherFeedback', 'gradedAt'
               ])
               && request.resource.data.status == 'graded'
               && request.resource.data.correctedImageUrls is list
               && request.resource.data.grade is number
               && request.resource.data.grade >= 0
               && request.resource.data.grade <= get(/databases/$(database)/documents/courses/$(courseId)/activities/$(activityId)).data.maxScore
+              && (!('gradeLabel' in request.resource.data) || (request.resource.data.gradeLabel is string && request.resource.data.gradeLabel.size() >= 1 && request.resource.data.gradeLabel.size() <= 10))
               && request.resource.data.teacherFeedback is string
               && request.resource.data.gradedAt is string
             );

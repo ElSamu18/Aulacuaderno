@@ -18,6 +18,14 @@ import {
   formatBytes,
   chunkItemsForBatch,
   MAX_FIRESTORE_BATCH_OPS,
+  GRADE_SCALE_PRESETS,
+  literalToNumeric,
+  numericToLiteral,
+  resolveCourseGrading,
+  formatCourseScaleLabel,
+  formatSubmissionGrade,
+  formatAverageDisplay,
+  isSubmissionPassing,
 } from './gradingUtils';
 import {
   buildOriginalPagePath,
@@ -25,7 +33,7 @@ import {
   appendCacheBuster,
   validateSupabaseUrl,
 } from '../services/supabaseStorageService';
-import type { Activity, AttendanceDoc, CourseMember, Submission } from '../types';
+import type { Activity, AttendanceDoc, Course, CourseMember, Submission } from '../types';
 
 test('toLocalDateKey usa hora local sin desfase UTC', () => {
   const lateNight = new Date(2026, 4, 10, 23, 30, 0);
@@ -246,4 +254,178 @@ test('chunkItemsForBatch respeta el límite de 450 operaciones por writeBatch', 
   const capped = chunkItemsForBatch(refs, 600);
   assert.equal(capped[0].length, 450);
 });
+
+test('validateScoreInput soporta 0, coma decimal y restricción de enteros', () => {
+  assert.deepEqual(validateScoreInput('0', 20), { valid: true, value: 0 });
+  assert.deepEqual(validateScoreInput('4,5', 5, { allowDecimals: true }), {
+    valid: true,
+    value: 4.5,
+  });
+  assert.equal(
+    validateScoreInput('15.5', 20, { allowDecimals: false }).valid,
+    false
+  );
+  assert.deepEqual(
+    validateScoreInput('15', 20, { allowDecimals: false }),
+    { valid: true, value: 15 }
+  );
+});
+
+test('resolveCourseGrading mantiene compatibilidad con salones antiguos y soporta nuevas escalas', () => {
+  assert.equal(GRADE_SCALE_PRESETS.length, 6);
+
+  // Salón antiguo en 0-20 sin campos nuevos (gradeType, minScore, maxScore, allowDecimals)
+  const legacyCourse: Pick<
+    Course,
+    'gradeScale' | 'gradeType' | 'minScore' | 'maxScore' | 'passingGrade' | 'allowDecimals'
+  > = {
+    gradeScale: '0-20',
+    passingGrade: 10,
+  };
+  const resolvedLegacy = resolveCourseGrading(legacyCourse);
+  assert.equal(resolvedLegacy.presetId, '0-20');
+  assert.equal(resolvedLegacy.gradeType, 'numeric');
+  assert.equal(resolvedLegacy.minScore, 0);
+  assert.equal(resolvedLegacy.maxScore, 20);
+  assert.equal(resolvedLegacy.allowDecimals, true);
+  assert.equal(formatCourseScaleLabel(legacyCourse), '0 – 20');
+
+  // Escala 1-5 con decimales
+  const scale15: Pick<
+    Course,
+    'gradeScale' | 'gradeType' | 'minScore' | 'maxScore' | 'passingGrade' | 'allowDecimals'
+  > = {
+    gradeScale: '1-5',
+    gradeType: 'numeric',
+    minScore: 1,
+    maxScore: 5,
+    passingGrade: 3,
+    allowDecimals: true,
+  };
+  assert.equal(formatCourseScaleLabel(scale15), '1 – 5');
+  assert.equal(
+    formatSubmissionGrade({ grade: 4.5 }, 5, scale15),
+    '4.5 / 5'
+  );
+  assert.equal(isSubmissionPassing({ grade: 3 }, 5, scale15), true);
+  assert.equal(isSubmissionPassing({ grade: 2.5 }, 5, scale15), false);
+
+  // Escala personalizada 0-15
+  const customCourse: Pick<
+    Course,
+    'gradeScale' | 'gradeType' | 'minScore' | 'maxScore' | 'passingGrade' | 'allowDecimals'
+  > = {
+    gradeScale: 'custom',
+    gradeType: 'numeric',
+    minScore: 0,
+    maxScore: 15,
+    passingGrade: 8,
+    allowDecimals: false,
+  };
+  assert.equal(resolveCourseGrading(customCourse).presetId, 'custom');
+  assert.equal(formatCourseScaleLabel(customCourse), '0 – 15');
+  assert.equal(formatAverageDisplay(12.5, customCourse), '12.5 / 15');
+});
+
+test('escala literales A–E convierte letras a valores numéricos y calcula promedios', () => {
+  assert.equal(literalToNumeric('A'), 5);
+  assert.equal(literalToNumeric('b'), 4);
+  assert.equal(literalToNumeric('C'), 3);
+  assert.equal(literalToNumeric('D'), 2);
+  assert.equal(literalToNumeric('E'), 1);
+
+  assert.equal(numericToLiteral(4.6), 'A');
+  assert.equal(numericToLiteral(4.2), 'B');
+  assert.equal(numericToLiteral(3.0), 'C');
+  assert.equal(numericToLiteral(1.6), 'D');
+  assert.equal(numericToLiteral(1.2), 'E');
+
+  const literalCourse: Pick<
+    Course,
+    'gradeScale' | 'gradeType' | 'minScore' | 'maxScore' | 'passingGrade' | 'allowDecimals'
+  > = {
+    gradeScale: 'A-E',
+    gradeType: 'literal',
+    minScore: 1,
+    maxScore: 5,
+    passingGrade: 3,
+    allowDecimals: false,
+  };
+
+  const member: CourseMember = {
+    id: 'uid-lit',
+    studentUid: 'uid-lit',
+    name: 'Sofía Rojas',
+    active: true,
+    joinedAt: '2026-12-15T10:00:00.000Z',
+  };
+  const activities: Activity[] = [
+    {
+      id: 'lit-a1',
+      title: 'Lectura',
+      subject: 'Lenguaje',
+      description: '',
+      dueDate: '2026-12-17',
+      maxScore: 5,
+      status: 'open',
+      createdAt: '2026-12-15T08:00:00.000Z',
+    },
+    {
+      id: 'lit-a2',
+      title: 'Dictado',
+      subject: 'Lenguaje',
+      description: '',
+      dueDate: '2026-12-18',
+      maxScore: 5,
+      status: 'open',
+      createdAt: '2026-12-15T09:00:00.000Z',
+    },
+  ];
+  const submissions: Submission[] = [
+    {
+      id: 'uid-lit',
+      activityId: 'lit-a1',
+      studentUid: 'uid-lit',
+      memberName: 'Sofía Rojas',
+      comment: '',
+      submittedAt: '2026-12-16T12:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/1.jpg'],
+      correctedImageUrls: ['https://example.com/1c.jpg'],
+      grade: 5,
+      gradeLabel: 'A',
+    },
+    {
+      id: 'uid-lit',
+      activityId: 'lit-a2',
+      studentUid: 'uid-lit',
+      memberName: 'Sofía Rojas',
+      comment: '',
+      submittedAt: '2026-12-16T13:00:00.000Z',
+      status: 'graded',
+      originalImageUrls: ['https://example.com/2.jpg'],
+      correctedImageUrls: ['https://example.com/2c.jpg'],
+      grade: 3,
+      gradeLabel: 'C',
+    },
+  ];
+
+  // (5 + 3) / 2 = 4 -> B
+  const avg = calculateStudentAverage(member, activities, submissions, literalCourse);
+  assert.equal(avg, 4);
+  assert.equal(formatAverageDisplay(avg, literalCourse), 'B');
+  assert.equal(
+    formatSubmissionGrade(submissions[0], 5, literalCourse),
+    'A'
+  );
+  assert.equal(
+    isSubmissionPassing(submissions[1], 5, literalCourse),
+    true
+  );
+  assert.equal(
+    isSubmissionPassing({ grade: 2, gradeLabel: 'D' }, 5, literalCourse),
+    false
+  );
+});
+
 

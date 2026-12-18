@@ -28,7 +28,10 @@ import {
 import {
   buildCourseInviteUrl,
   calculateCourseAverage,
-  getScaleMax,
+  formatCourseScaleLabel,
+  formatPassingGradeDisplay,
+  numericToLiteral,
+  resolveCourseGrading,
 } from '../utils/gradingUtils';
 
 interface TeacherDashboardProps {
@@ -71,13 +74,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     .filter((s) => s.status === 'submitted')
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
 
+  const grading = resolveCourseGrading(course);
+  const scaleLabel = formatCourseScaleLabel(course);
+  const passingLabel = formatPassingGradeDisplay(course);
+
   const courseAverage = calculateCourseAverage(
     members,
     activities,
     submissions,
-    course.gradeScale
+    course
   );
-  const scaleMax = getScaleMax(course.gradeScale);
 
   const handleCopyCode = async () => {
     try {
@@ -255,19 +261,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
           <p className="mt-3 text-2xl sm:text-3xl font-display font-bold text-slate-900 tabular-nums">
             {courseAverage !== null ? (
-              <>
-                {courseAverage}
-                <span className="text-sm font-normal text-slate-500">
-                  {' '}
-                  / {scaleMax}
-                </span>
-              </>
+              grading.gradeType === 'literal' ? (
+                <>
+                  {numericToLiteral(courseAverage)}
+                  <span className="text-sm font-normal text-slate-500">
+                    {' '}
+                    ({courseAverage})
+                  </span>
+                </>
+              ) : (
+                <>
+                  {courseAverage}
+                  <span className="text-sm font-normal text-slate-500">
+                    {' '}
+                    / {grading.maxScore}
+                  </span>
+                </>
+              )
             ) : (
               '—'
             )}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Escala {course.gradeScale} · Mín. {course.passingGrade}
+            Escala {scaleLabel} · Mín. {passingLabel}
           </p>
         </div>
       </div>

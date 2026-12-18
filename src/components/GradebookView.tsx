@@ -13,7 +13,14 @@ import {
   buildCsvWithBom,
   calculateAttendancePercentage,
   calculateStudentAverage,
-  getScaleMax,
+  formatAverageDisplay,
+  formatCourseScaleLabel,
+  formatPassingGradeDisplay,
+  formatSubmissionGrade,
+  isAveragePassing,
+  isSubmissionPassing,
+  numericToLiteral,
+  resolveCourseGrading,
 } from '../utils/gradingUtils';
 
 interface GradebookViewProps {
@@ -63,14 +70,22 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
     return map;
   }, [submissions]);
 
-  const scaleMax = getScaleMax(course.gradeScale);
+  const grading = resolveCourseGrading(course);
+  const scaleLabel = formatCourseScaleLabel(course);
+  const passingLabel = formatPassingGradeDisplay(course);
 
   const handleExportCsv = () => {
     const headers = [
       'ID / Cuenta',
       'Estudiante',
-      ...sortedActivities.map((a) => `${a.title} (/${a.maxScore})`),
-      `Promedio (/${scaleMax})`,
+      ...sortedActivities.map((a) =>
+        grading.gradeType === 'literal'
+          ? `${a.title} (A–E)`
+          : `${a.title} (/${a.maxScore})`
+      ),
+      grading.gradeType === 'literal'
+        ? 'Promedio (A–E)'
+        : `Promedio (/${grading.maxScore})`,
       '% Asistencia',
     ];
 
@@ -79,7 +94,7 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
         member,
         activities,
         submissions,
-        course.gradeScale
+        course
       );
       const attPct = calculateAttendancePercentage(member.id, attendanceDocs);
 
@@ -92,9 +107,16 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
             : undefined;
           if (!sub) return 'Sin entregar';
           if (sub.status === 'submitted') return 'Por corregir';
+          if (grading.gradeType === 'literal') {
+            return formatSubmissionGrade(sub, act.maxScore, course);
+          }
           return sub.grade ?? '';
         }),
-        avg !== null ? avg : '-',
+        avg !== null
+          ? grading.gradeType === 'literal'
+            ? numericToLiteral(avg)
+            : avg
+          : '-',
         attPct !== null ? `${attPct}%` : '-',
       ];
     });
@@ -128,7 +150,7 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
             </h1>
             <p className="text-xs text-slate-600 mt-1">
               Docente: {course.teacherName || profile.name} · Escala{' '}
-              {course.gradeScale} · Mínima aprobatoria: {course.passingGrade}
+              {scaleLabel} · Mínima aprobatoria: {passingLabel}
             </p>
           </div>
           <p className="text-xs text-slate-600">
@@ -186,14 +208,18 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                       {act.title}
                     </span>
                     <span className="block text-[11px] font-normal text-slate-500 font-mono">
-                      /{act.maxScore} pts
+                      {grading.gradeType === 'literal'
+                        ? 'A–E'
+                        : `/${act.maxScore} pts`}
                     </span>
                   </th>
                 ))}
                 <th className="py-3 px-4 text-right whitespace-nowrap">
                   Promedio
                   <span className="block text-[11px] font-normal text-slate-500 font-mono">
-                    /{scaleMax}
+                    {grading.gradeType === 'literal'
+                      ? 'A–E'
+                      : `/${grading.maxScore}`}
                   </span>
                 </th>
                 <th className="py-3 px-4 text-right whitespace-nowrap">
@@ -208,13 +234,13 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                   member,
                   activities,
                   submissions,
-                  course.gradeScale
+                  course
                 );
                 const attPct = calculateAttendancePercentage(
                   member.id,
                   attendanceDocs
                 );
-                const isPassing = avg !== null && avg >= course.passingGrade;
+                const isPassing = isAveragePassing(avg, course);
 
                 return (
                   <tr key={member.id} className="hover:bg-slate-50/70">
@@ -254,10 +280,11 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                         );
                       }
 
-                      const subPassing =
-                        typeof sub.grade === 'number' &&
-                        (sub.grade / act.maxScore) * scaleMax >=
-                          course.passingGrade;
+                      const subPassing = isSubmissionPassing(
+                        sub,
+                        act.maxScore,
+                        course
+                      );
 
                       return (
                         <td key={act.id} className="py-3 px-3 text-right">
@@ -273,14 +300,14 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                             }`}
                             title="Clic para ver foto corregida"
                           >
-                            {sub.grade}
+                            {formatSubmissionGrade(sub, act.maxScore, course)}
                           </button>
                         </td>
                       );
                     })}
 
                     <td
-                      className={`py-3 px-4 text-right font-mono font-bold tabular-nums ${
+                      className={`py-3 px-4 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
                         avg === null
                           ? 'text-slate-400'
                           : isPassing
@@ -288,7 +315,7 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                           : 'text-red-700'
                       }`}
                     >
-                      {avg !== null ? avg : '—'}
+                      {formatAverageDisplay(avg, course)}
                     </td>
 
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
@@ -327,7 +354,12 @@ export const GradebookView: React.FC<GradebookViewProps> = ({
                   {previewSubmission.memberName} · {previewActivity.title}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  Nota: {previewSubmission.grade}/{previewActivity.maxScore}
+                  Nota:{' '}
+                  {formatSubmissionGrade(
+                    previewSubmission,
+                    previewActivity.maxScore,
+                    course
+                  )}
                   {previewSubmission.teacherFeedback &&
                     ` · ${previewSubmission.teacherFeedback}`}
                 </p>
